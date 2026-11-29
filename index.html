@@ -4075,6 +4075,7 @@ function renderAttendancePolicy(){
     ${defaultHtml}
     ${retentionHtml}
     <button class="btn" style="margin-top:10px;" onclick="openShiftsScreen()">Shifts (${shiftCount})</button>
+    ${canManageSchedule(currentUser()) ? `<button class="btn btn-secondary" style="margin-top:10px;" onclick="openScheduleCsvPicker()">⬆ Import Schedule (CSV)</button><p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">Export your sheet as CSV (in Numbers: File &gt; Export To &gt; CSV), then pick the file here.</p>` : ''}
   </div>`;
 }
 
@@ -4098,7 +4099,6 @@ function renderShiftsManage(){
     <div class="section-title">Shift types</div>
     <div class="card">${shiftRows}</div>
     <button class="btn btn-secondary" onclick="openShiftFormModal(null)">+ Add shift</button>
-    ${canManageSchedule(currentUser()) ? `<button class="btn" style="margin-top:12px;" onclick="openScheduleCsvPicker()">⬆ Import schedule (CSV)</button><p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">Export your sheet as CSV (in Numbers: File &gt; Export To &gt; CSV), then pick the file here.</p>` : ''}
     <div class="section-title">Assign to staff</div>
     <div class="card">${staffRows || '<div class="empty-note">No staff or Team Leaders yet.</div>'}</div>
     ${pendingPeople().length ? `<div class="section-title">Not signed up yet</div><div class="card">${pendingPeople().map(p=>`<div class="team-row" style="gap:8px;"><div style="flex:1;"><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(p.name)}</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Imported schedule</p></div><select class="role-select" style="width:110px;font-size:11px;" onchange="assignPending('${p.id}', this.value)"><option value="">Assign to…</option>${DB.users.filter(u=>!isOwner(u)).map(u=>`<option value="${u.id}">${escHtml(u.name)}</option>`).join('')}</select><button class="link-btn" style="color:var(--urgent);font-size:11px;" onclick="removePending('${p.id}')">Remove</button></div>`).join('')}</div><p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">When they register with the same name, their days attach automatically.</p>` : ''}

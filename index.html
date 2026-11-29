@@ -1270,23 +1270,26 @@ function openOilDeliveryModal(){
 }
 function saveOilStart(){
   const grams = parseFloat(document.getElementById('oil-grams').value)||0;
+  const kept = Math.max(0, parseFloat((document.getElementById('oil-kept')||{}).value)||0);
   const when = document.getElementById('oil-when').value;
-  if(grams<=0){ showToast('Enter how many grams'); return; }
+  if(grams<=0 && kept<=0){ showToast('Enter how many grams'); return; }
   const ts = when ? new Date(when).getTime() : Date.now();
   const u = currentUser();
   let item = findOilItem();
+  const prevQty = item ? item.qty : 0;
+  const total = Math.round((grams+kept)*100)/100;
   if(!item){
     const kitchen = DB.locations.find(l=>l.name.toLowerCase()==='kitchen') || DB.locations[0];
     const sub = kitchen.subs[0];
-    item = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'Cooking oil (fryer)', brand:'', photo:null, unit:'g', qty:grams, low:0, urgent:0, isOilTracked:true};
+    item = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'Cooking oil (fryer)', brand:'', photo:null, unit:'g', qty:total, low:0, urgent:0, isOilTracked:true};
     DB.items.push(item);
   } else {
-    item.qty = grams;
+    item.qty = total;
   }
   deductFromReserve(grams);
-  DB.oilLog.unshift({id:uid('oil'), type:'received', ts, grams, reportedBy:u.name});
+  DB.oilLog.unshift({id:uid('oil'), type:'received', ts, grams, kept, prevQty, reportedBy:u.name});
   persist(['items','oilLog']);
-  logActivity(`started a new batch of cooking oil (${grams}g)`);
+  logActivity(`started a new batch of cooking oil (${grams}g new${kept?` + ${kept}g kept`:''})`);
   closeModal();
   showToast('New oil batch logged');
 }
@@ -1307,6 +1310,30 @@ function saveOilUsage(){
   logActivity(`logged cooking oil usage: ${usage}g used, topped up ${added}g`);
   closeModal();
   showToast('Oil usage logged');
+}
+function deleteOilEntry(id){
+  if(!isMgr(currentUser())) return;
+  const l = DB.oilLog.find(x=>x.id===id); if(!l) return;
+  const what = l.type==='received' ? 'This puts the oil back into your reserve and takes it out of the fryer.'
+    : l.type==='delivery' ? 'This takes the delivery out of your reserve stock.'
+    : 'This puts the fryer and reserve back to how they were before this entry.';
+  openConfirmModal(`Delete this entry? ${what}`, ()=>{
+    const item = findOilItem(), reserve = findOilReserveItem();
+    const r2 = v=>Math.max(0, Math.round(v*100)/100);
+    if(l.type==='received'){
+      if(reserve) reserve.qty = r2(reserve.qty + (l.grams||0));
+      if(item) item.qty = l.prevQty!=null ? l.prevQty : r2(item.qty - (l.grams||0) - (l.kept||0));
+    } else if(l.type==='delivery'){
+      if(reserve) reserve.qty = r2(reserve.qty - (l.grams||0));
+    } else {
+      if(item) item.qty = r2((l.filtered||0) + (l.usage||0));
+      if(reserve) reserve.qty = r2(reserve.qty + (l.added||0));
+    }
+    DB.oilLog = DB.oilLog.filter(x=>x.id!==id);
+    persist(['items','oilLog']);
+    logActivity(`deleted a cooking oil log entry (${l.type})`);
+    showToast('Entry deleted');
+  });
 }
 function saveOilDelivery(){
   const grams = parseFloat(document.getElementById('oil-grams').value)||0;
@@ -2433,6 +2460,9 @@ function render(){
   if(ui.screen==='checklist-hub'){ body = renderChecklistHub(); app.innerHTML = body; return; }
   if(ui.screen==='morning-priority'){ body = renderMorningPriority(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='fresh-produce'){ body = renderFreshProduce(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='recv-hub'){ body = renderReceivingHub(); app.innerHTML = body; return; }
+  if(ui.screen==='log-expense'){ body = renderLogExpense(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='expense-saved'){ body = renderExpenseSaved(); app.innerHTML = body; return; }
   if(ui.screen==='receive-delivery'){ body = renderReceiveDelivery(); app.innerHTML = body; return; }
   if(ui.screen==='delivery-saved'){ body = renderDeliverySaved(); app.innerHTML = body; return; }
   if(ui.screen==='deliveries'){ body = renderDeliveries(); app.innerHTML = body + renderModal(); return; }
@@ -2902,7 +2932,7 @@ function renderHome(){
     ${gb(4, '📦 Full Inventory (Per Area)', "setTab('stock')", 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(4, '🛒 To Order From Suppliers', 'openShoppingListScreen()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(2, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
-    ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceiveDelivery()', 'btn-secondary', 'margin-bottom:10px;')}
+    ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
     <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageModal()">🗑 Report Wastage</button>
     ${gb(2, '📊 Report Daily Sales', 'openSalesReportScreen()', '', 'margin-bottom:16px;background:#2F8F4E;')}`;
@@ -3696,6 +3726,7 @@ function renderModal(){
   if(ui.modal.type==='deliveries-download-form') return renderDeliveriesDownloadModal();
   if(ui.modal.type==='expense-form') return renderExpenseFormModal();
   if(ui.modal.type==='expense-edit') return renderExpenseEditModal();
+  if(ui.modal.type==='exp-cats') return renderExpenseCatsModal();
   if(ui.modal.type==='tally-cash') return renderTallyModal();
   if(ui.modal.type==='online-form') return renderOnlineFormModal();
   if(ui.modal.type==='sales-download-form') return renderSalesDownloadModal();
@@ -4107,10 +4138,11 @@ function renderOilLog(){
     </div>
     ${lastReceived ? `<p style="font-size:12px;color:var(--text-muted);margin:-6px 0 12px;">Current fryer batch in use since ${new Date(lastReceived.ts).toLocaleDateString()}</p>` : ''}`;
   const rows = DB.oilLog.length ? DB.oilLog.map(l=>{
-    const text = l.type==='received' ? `New oil started — ${l.grams}g`
+    const text = l.type==='received' ? (l.kept ? `New oil started — ${l.grams}g new + ${l.kept}g kept = <strong>${Math.round((l.grams+l.kept)*100)/100}g</strong>` : `New oil started — ${l.grams}g`)
       : l.type==='delivery' ? `Oil delivery received — ${l.grams}g`
       : `Filtered ${l.filtered}g, topped up ${l.added}g — <strong>${l.usage}g used</strong>`;
-    return `<div class="activity-row"><p class="activity-text">${text}</p><p class="activity-time">${l.reportedBy} · ${new Date(l.ts).toLocaleString()}</p></div>`;
+    const del = isMgr(currentUser()) ? `<button class="link-btn" style="color:var(--urgent);font-size:11px;white-space:nowrap;" onclick="deleteOilEntry('${l.id}')">Delete</button>` : '';
+    return `<div class="activity-row" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;"><div><p class="activity-text">${text}</p><p class="activity-time">${l.reportedBy} · ${new Date(l.ts).toLocaleString()}</p></div>${del}</div>`;
   }).join('') : '';
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Cooking oil log</p></div></header>
@@ -4151,7 +4183,9 @@ function renderOilStartModal(){
     <div class="modal-sheet">
       <p class="modal-title">${hasExisting ? 'Start new oil batch' : 'Set up cooking oil tracking'}</p>
       ${hasExisting ? `<p class="mgr-note">This replaces the old oil. Use this when it's gotten too dark and you're pouring in a fresh batch.</p>` : ''}
-      <div class="field"><label>Starting weight (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 3000" /></div>
+      <div class="field"><label>New oil poured in, from the reserve (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 938" /></div>
+      <div class="field"><label>Clean oil kept from before, if any (grams)</label><input id="oil-kept" type="number" step="1" placeholder="e.g. 870 (leave blank if none)" /></div>
+      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">The new oil is taken out of your reserve stock. The kept oil is not, because it is already outside the reserve. The total in the fryer is both added together.</p>
       <div class="field"><label>Date &amp; time</label><input id="oil-when" type="datetime-local" value="${nowForDateTimeInput()}" /></div>
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -5135,6 +5169,7 @@ function renderSalesExpenses(){
     <div class="card" style="margin-bottom:12px;"><p style="margin:0;font-size:12px;color:var(--text-muted);">TOTAL EXPENSES</p><p style="margin:2px 0 0;font-size:20px;font-weight:700;">${peso(expensesTotal(r))}</p></div>
     <div class="card">${rows}</div>
     ${editable ? `<button class="btn btn-secondary" style="margin-top:12px;" onclick="openExpenseFormModal()">+ Add expense</button>` : ''}
+    ${isOwner(currentUser()) ? `<div style="margin-top:8px;text-align:center;"><button type="button" class="link-btn" style="font-size:11px;" onclick="openExpenseCatsModal()">Edit expense categories</button></div>` : ''}
   </div>`;
 }
 function openExpenseEdit(id){
@@ -5146,7 +5181,9 @@ function renderExpenseEditModal(){
   const e = r.expenses.find(x=>x.id===ui.modal.id);
   if(!e) return '';
   const fromDl = !!e.deliveryId;
-  const opts = EXPENSE_CATEGORIES.map(c=>`<option value="${c}" ${c===(e.cat||'Other')?'selected':''}>${c}</option>`).join('');
+  const curCat = e.cat||'Other';
+  const catList = expenseCats().includes(curCat) ? expenseCats() : [...expenseCats(), curCat];
+  const opts = catList.map(c=>`<option value="${escHtml(c)}" ${c===curCat?'selected':''}>${escHtml(c)}</option>`).join('');
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title">Edit expense</p>
@@ -5183,13 +5220,52 @@ function saveExpenseEdit(){
 }
 function openExpenseFormModal(){ ui.modal={type:'expense-form'}; render(); }
 const EXPENSE_CATEGORIES = ['Supplies','Utilities','Rent','Gas/Delivery','Staff meals','Repairs','Other'];
+function expenseCats(){ const l = DB.settings.expenseCategories; return (l && l.length) ? l : EXPENSE_CATEGORIES; }
+function expenseCatsLink(){ return isOwner(currentUser()) ? `<button type="button" class="link-btn" style="font-size:11px;margin:-6px 0 10px;" onclick="openExpenseCatsModal()">Edit categories</button>` : ''; }
+function openExpenseCatsModal(){ if(!isOwner(currentUser())) return; ui.modal={type:'exp-cats'}; render(); }
+function renderExpenseCatsModal(){
+  const rows = expenseCats().map(c=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--border);"><span style="font-size:14px;">${escHtml(c)}</span><button type="button" class="link-btn" style="color:var(--urgent);" onclick="removeExpenseCat('${encodeURIComponent(c)}')">✕</button></div>`).join('');
+  return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal-sheet">
+      <p class="modal-title">Expense categories</p>
+      <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 8px;">Removing a category keeps it on expenses already logged.</p>
+      <div>${rows}</div>
+      <div style="display:flex;gap:8px;margin-top:12px;"><input id="cat-new" placeholder="New category" style="flex:1 1 0;min-width:0;" /><button type="button" class="btn" style="flex:0 0 auto;width:auto;padding:8px 16px;" onclick="addExpenseCat()">Add</button></div>
+      <div class="modal-row-actions" style="margin-top:12px;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Done</button></div>
+    </div>
+  </div>`;
+}
+function addExpenseCat(){
+  if(!isOwner(currentUser())) return;
+  const name = (document.getElementById('cat-new').value||'').trim().slice(0,30);
+  if(!name) return;
+  const list = expenseCats().slice();
+  if(list.some(c=>c.toLowerCase()===name.toLowerCase())){ showToast('Already in the list'); return; }
+  DB.settings.expenseCategories = [...list, name];
+  persist(['settings']);
+  logActivity(`added expense category "${name}"`);
+  ui.modal={type:'exp-cats'}; render();
+}
+function removeExpenseCat(k){
+  if(!isOwner(currentUser())) return;
+  const name = decodeURIComponent(k);
+  const list = expenseCats();
+  if(list.length<=1){ showToast('Keep at least one category'); return; }
+  openConfirmModal(`Remove "${escHtml(name)}" from the list? Expenses already logged keep it.`, ()=>{
+    DB.settings.expenseCategories = expenseCats().filter(c=>c!==name);
+    persist(['settings']);
+    logActivity(`removed expense category "${name}"`);
+    ui.modal={type:'exp-cats'};
+  });
+}
 function renderExpenseFormModal(){
-  const opts = EXPENSE_CATEGORIES.map(c=>`<option value="${c}">${c}</option>`).join('');
+  const opts = expenseCats().map(c=>`<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title">Add expense</p>
       <div class="field"><label>What was it for?</label><input id="exp-desc" placeholder="e.g. Gas refill, delivery fee" /></div>
       <div class="field"><label>Category</label><select id="exp-cat">${opts}</select></div>
+      ${expenseCatsLink()}
       <div class="field"><label>Amount</label><input id="exp-amount" type="number" step="0.01" placeholder="0.00" /></div>
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -6107,7 +6183,7 @@ function syncDeliveryExpense(d){
   persist(['salesReports']);
   return 'ok';
 }
-function expenseTypeOptions(sel){ return EXPENSE_CATEGORIES.map(c=>`<option value="${c}" ${c===sel?'selected':''}>${c}</option>`).join(''); }
+function expenseTypeOptions(sel){ return expenseCats().map(c=>`<option value="${escHtml(c)}" ${c===sel?'selected':''}>${escHtml(c)}</option>`).join(''); }
 const SEL_STYLE = 'width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;background:var(--surface);color:var(--text);';
 function renderTodayDeliveriesBlock(){
   const today = dateStr(new Date());
@@ -6153,7 +6229,7 @@ function renderReceiveDelivery(){
     .map(k=>`<option value="${escHtml(k)}">${escHtml(extraGroups[k].name)} (${escHtml(extraGroups[k].unit)})</option>`).join('');
   const noSupplierHint = names.length ? '' : `<p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">No suppliers set on items yet. Choose "Other / not listed" and add items below.</p>`;
   return `
-  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.recvDraft=null;backToMain()">‹</button><p class="greet" style="font-size:16px;">Receive delivery</p></div></header>
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.recvDraft=null;openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Log Delivery</p></div></header>
   <div class="screen" style="padding-top:0;">
     <div class="field"><label>Supplier</label><select onchange="onRecvSupplier(this.value)">${supplierOpts}</select>${noSupplierHint}</div>
     ${(d.supplier) ? `
@@ -6217,13 +6293,102 @@ function renderDeliverySaved(){
   const d = DB.deliveries.find(x=>x.id===ui.deliveryDone);
   const rows = d ? d.lines.map(l=>`<div class="team-row"><div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(l.name)}</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${escHtml(l.where)}</p></div><p style="font-size:13px;font-weight:600;margin:0;white-space:nowrap;">${l.before} → ${l.after} ${escHtml(l.unit)}</p></div>`).join('') : '';
   return `
-  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Delivery saved</p></div></header>
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Delivery saved</p></div></header>
   <div class="screen" style="padding-top:0;">
     ${d ? `<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p>
     <div class="card" style="padding:6px 16px;">${rows}</div>
     ${ui.deliveryNote?`<p style="font-size:12px;text-align:center;margin-top:10px;font-weight:600;">${escHtml(ui.deliveryNote)}</p>`:''}
     <p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:10px;">Counts are updated. If an amount is wrong, ask a Team Leader or the owner to correct it.</p>` : '<div class="empty-note">This delivery is no longer available.</div>'}
     <button class="btn" style="margin-top:14px;" onclick="backToMain()">Done</button>
+  </div>`;
+}
+
+/* ---------- Receiving Logs & Expenses hub + Log Expenses ---------- */
+function openReceivingHub(){ ui.recvDraft=null; ui.screen='recv-hub'; render(); }
+function renderReceivingHub(){
+  const u = currentUser();
+  const today = dateStr(new Date());
+  const edate = currentSalesDate();
+  const items = [];
+  DB.deliveries.filter(d=>d.date===today).forEach(d=>items.push({ts:d.ts, html:`<p style="font-size:13px;font-weight:600;margin:0;">🚚 ${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${d.lines.length} item${d.lines.length===1?'':'s'} · ${new Date(d.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})} · ${escHtml(d.by)}</p>`}));
+  const r = findSalesReport(edate);
+  (r?r.expenses:[]).filter(e=>!e.deliveryId).forEach(e=>items.push({ts:e.ts||0, html:`<div style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">💸 ${escHtml(e.desc)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(e.cat||'Other')}${e.ts?' · '+new Date(e.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}):''}${e.addedBy?' · '+escHtml(e.addedBy):''}</p></div><span style="font-size:13px;font-weight:600;">${peso(e.amount)}</span></div>`}));
+  items.sort((a,b)=>b.ts-a.ts);
+  const rows = items.length ? items.map(i=>`<div style="padding:10px 0;border-top:1px solid var(--border);">${i.html}</div>`).join('') : `<p style="font-size:12px;color:var(--text-muted);margin:8px 0 4px;">Nothing logged today yet.</p>`;
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Receiving Logs &amp; Expenses</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <button class="btn" style="margin-bottom:10px;" onclick="openReceiveDelivery()">🚚 Log Delivery</button>
+    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openLogExpense()">💸 Log Expenses</button>
+    <div class="card" style="margin-top:18px;padding:4px 16px 10px;"><p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 0;">TODAY'S LOGS</p>${rows}</div>
+    ${isMgr(u) ? `<div style="text-align:center;margin-top:12px;"><button class="link-btn" style="font-size:12px;" onclick="openDeliveriesScreen()">Delivery history</button></div>` : ''}
+  </div>`;
+}
+function openLogExpense(){ ui.screen='log-expense'; render(); }
+function canLogExpense(date){ return isOwner(currentUser()) || isSalesReportEditable(date); }
+function askExpensePermission(){
+  const date = currentSalesDate();
+  ui.salesReportDate = date;
+  const r = findSalesReport(date);
+  const closed = !(r && r.reportLocked) && !salesWindowOpen(date);
+  openSalesRequestModal(closed ? 'encode' : 'edit');
+}
+function renderLogExpense(){
+  const date = currentSalesDate();
+  const ok = canLogExpense(date);
+  const req = salesRequestOf(date);
+  let body;
+  if(ok){
+    const opts = expenseCats().map(c=>`<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
+    body = `
+    <div class="field"><label>What was it for?</label><input id="lx-desc" placeholder="e.g. Gas refill, aircon repair" /></div>
+    <div class="field"><label>Category</label><select id="lx-cat" style="${SEL_STYLE}">${opts}</select></div>
+    ${expenseCatsLink()}
+    <div class="field"><label>Amount</label><input id="lx-amount" type="number" min="0" step="0.01" placeholder="0.00" /></div>
+    <div class="field"><label>Paid from</label><select id="lx-from" style="${SEL_STYLE}"><option value="drawer">Cash drawer</option><option value="other">Other (not the cash drawer)</option></select></div>
+    <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">This is added to today's Daily Expenses.</p>
+    <button class="btn" onclick="saveLoggedExpense()">Save expense</button>`;
+  } else {
+    const pending = req && req.status==='pending';
+    const denied = req && req.status==='denied';
+    body = `<div class="card"><p style="font-size:13px;font-weight:600;margin:0;">🔒 Today's sales report is already submitted.</p>
+      <p style="font-size:12px;color:var(--text-muted);margin:6px 0 ${pending?'0':'12px'};">${pending?'Waiting for management to approve your request.':'Ask permission to edit it, then you can log the expense.'}${denied&&req.note?' Management note: '+escHtml(req.note):''}${denied?' Your last request was declined.':''}</p>
+      ${pending?'':`<button class="btn" onclick="askExpensePermission()">Ask permission to edit</button>`}</div>`;
+  }
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Log Expenses</p></div></header>
+  <div class="screen" style="padding-top:0;">${body}</div>`;
+}
+function saveLoggedExpense(){
+  const date = currentSalesDate();
+  if(!canLogExpense(date)){ showToast('The report is locked'); render(); return; }
+  const desc = document.getElementById('lx-desc').value.trim();
+  const cat = document.getElementById('lx-cat').value;
+  const amount = Math.round((parseFloat(document.getElementById('lx-amount').value)||0)*100)/100;
+  const from = document.getElementById('lx-from').value;
+  if(!desc){ showToast('Describe the expense'); return; }
+  if(amount<=0){ showToast('Enter an amount'); return; }
+  const r = ensureSalesReport(date);
+  const u = currentUser();
+  const e = {id:uid('exp'), desc, cat, amount, addedBy:u.name, ts:Date.now()};
+  if(from==='other') e.noDrawer = true;
+  r.expenses.push(e);
+  ui.salesReportDate = ui.salesReportDate || date;
+  persist(['salesReports']);
+  logActivity(`logged expense "${desc}" (${peso(amount)}) in daily sales report`);
+  ui.expenseDone = {desc, cat, amount, from};
+  ui.screen = 'expense-saved';
+  render();
+}
+function renderExpenseSaved(){
+  const d = ui.expenseDone || {};
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Expense saved</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <div class="card" style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.desc||'')}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(d.cat||'')} · ${d.from==='other'?'Other (not the cash drawer)':'Cash drawer'}</p></div><span style="font-size:13px;font-weight:600;">${peso(d.amount||0)}</span></div>
+    <p style="font-size:12px;text-align:center;margin-top:10px;font-weight:600;">Added to today's Daily Expenses.</p>
+    <button class="btn btn-secondary" style="margin-top:14px;" onclick="openLogExpense()">Log another expense</button>
+    <button class="btn" style="margin-top:10px;" onclick="openReceivingHub()">Done</button>
   </div>`;
 }
 

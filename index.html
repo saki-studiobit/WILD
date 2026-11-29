@@ -1666,7 +1666,27 @@ function importScheduleCSV(e){
       }
       shiftMap[k].timeIn = keys[k].timeIn; shiftMap[k].timeOut = keys[k].timeOut;
     });
-    ui.schedImport = {start, people, shiftMap};
+    // events & reservations rows (anywhere in the sheet)
+    const evList = [];
+    const niceTitle = t=>{ t=t.trim(); return (t===t.toUpperCase() && /[A-Z]/.test(t)) ? t.toLowerCase().replace(/(^|[\s\-\/(])([a-z])/g,(m,a,b)=>a+b.toUpperCase()) : t; };
+    rows.forEach(r=>{
+      const lab = csvNorm(r[nameCol]||'');
+      const kind = /^event/.test(lab) ? 'event' : /^reservation/.test(lab) ? 'reservation' : '';
+      if(!kind) return;
+      cols.forEach((c,i)=>{
+        let txt = String(r[c]||'').replace(/\s+/g,' ').trim();
+        if(!txt) return;
+        let time = '';
+        const tm = /(\d{1,2}(?::\d{2})?\s*(?:am|pm))/i.exec(txt);
+        if(tm){ time = siTime(tm[1].replace(/\s+/g,'')) || ''; txt = txt.replace(tm[0],'').replace(/\s*[-@,]\s*$/,'').replace(/^\s*[-@,]\s*/,'').replace(/\s+/g,' ').trim(); }
+        if(!txt) return;
+        const title = niceTitle(txt);
+        const date = addDays(start,i);
+        const dupe = DB.events.some(e=>e.date===date && (e.title||'').toLowerCase()===title.toLowerCase() && evKind(e)===kind);
+        evList.push({date, kind, title, time, on:!dupe, dupe});
+      });
+    });
+    ui.schedImport = {start, people, shiftMap, events:evList};
     ui.screen = 'schedule-import';
     render();
   });
@@ -1674,7 +1694,9 @@ function importScheduleCSV(e){
 function siSync(){
   const si = ui.schedImport; if(!si) return;
   Object.keys(si.shiftMap).forEach((k,i)=>{ const el = document.getElementById('si-name-'+i); if(el) si.shiftMap[k].name = el.value; });
+  (si.events||[]).forEach((e,i)=>{ const t = document.getElementById('si-ev-time-'+i); if(t) e.time = t.value; });
 }
+function siEvToggle(i){ siSync(); const e = ui.schedImport.events[i]; e.on = !e.on; render(); }
 function siPerson(i, v){ siSync(); ui.schedImport.people[i].userId = v; render(); }
 function siShift(k, v){ siSync(); ui.schedImport.shiftMap[decodeURIComponent(k)].choice = v; render(); }
 function siInfo(c){
@@ -1728,6 +1750,10 @@ function renderScheduleImport(){
     <div class="card" style="margin-bottom:10px;"><p style="margin:0;font-size:13px;font-weight:700;">Week: ${lbl(si.start)} – ${lbl(end)}, ${end.slice(0,4)}</p><p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${si.people.length} row${si.people.length===1?'':'s'} found. Nothing is saved until you tap Import.</p></div>
     <div class="section-title">People</div><div class="card">${peopleRows}</div>
     <div class="section-title">Shifts found</div><div class="card" style="padding-top:2px;">${shiftRows}<p style="font-size:11px;color:var(--text-muted);margin:8px 0 0;">Pick an existing shift, or "New shift" to create it from the times.</p></div>
+    ${(si.events||[]).length ? `<div class="section-title">Events &amp; reservations found</div><div class="card" style="padding:4px 14px;">${si.events.map((e,i)=>`<div style="padding:9px 0;border-top:${i?'1px solid var(--border)':'0'};${e.on?'':'opacity:.55;'}">
+      <div style="display:flex;gap:10px;align-items:flex-start;"><input type="checkbox" ${e.on?'checked':''} onchange="siEvToggle(${i})" style="margin-top:3px;width:18px;height:18px;flex:0 0 auto;" />
+      <div style="flex:1;min-width:0;"><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(e.title)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${e.kind==='reservation'?'🍽 Table reservation':'🎉 Event'} · ${new Date(e.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'})}${e.dupe?' · already added':''}</p></div>
+      <input id="si-ev-time-${i}" type="time" value="${e.time||''}" style="width:112px;font-size:12px;flex:0 0 auto;${e.on&&!e.time?'border-color:var(--urgent);':''}" /></div></div>`).join('')}<p style="font-size:11px;color:var(--text-muted);margin:2px 0 8px;">Add a start time for each one. Untick any you don't want.</p></div>` : ''}
     <div class="section-title">How the week will look</div>
     <div style="border-radius:10px;border:1px solid var(--border);overflow:hidden;"><table class="sched-tbl" style="border-collapse:collapse;width:100%;table-layout:fixed;"><colgroup><col style="width:24%"></colgroup><tr><th style="background:#C9C9C9;padding:4px 2px;font-size:9px;">STAFF</th>${dayHdr}</tr>${body}</table></div>
     ${bad?`<p style="font-size:11px;color:var(--urgent);margin:8px 0 0;">${bad} cell${bad===1?'':'s'} marked ? could not be read. Those days stay as they are now.</p>`:''}
@@ -1756,6 +1782,9 @@ function applyScheduleImport(){
       newNames.push(nm);
     }
   }
+  const evsOn = (si.events||[]).filter(e=>e.on);
+  const noTime = evsOn.find(e=>!e.time);
+  if(noTime){ showToast('Add a time for "'+noTime.title+'"'); return; }
   const idFor = {}; let created = 0;
   for(const k of needed){
     const m = si.shiftMap[k];
@@ -1778,9 +1807,10 @@ function applyScheduleImport(){
       else if(c.kind==='custom'){ DB.schedule.push({id:uid('sch'), userId:uidv, date:ds, custom:c.parts.map(x=>({timeIn:x.timeIn,timeOut:x.timeOut})), color:'', ...extra}); added++; }
     });
   });
-  persist(['shifts','schedule']);
-  logActivity(`imported the staff schedule for ${si.start} (${added} days)`);
-  ui.schedImportDone = {start:si.start, added, replaced, created, names:newNames};
+  evsOn.forEach(e=>DB.events.push({id:uid('ev'), date:e.date, time:e.time, endTime:'', title:e.title, kind:e.kind, createdBy:currentUser().name}));
+  persist(['shifts','schedule','events']);
+  logActivity(`imported the staff schedule for ${si.start} (${added} days, ${evsOn.length} events/reservations)`);
+  ui.schedImportDone = {start:si.start, added, replaced, created, names:newNames, evCount:evsOn.length};
   ui.schedImport = null;
   ui.screen = 'schedule-import-done';
   render();
@@ -1792,7 +1822,7 @@ function renderScheduleImportDone(){
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.screen='shifts-manage';render()">‹</button><p class="greet" style="font-size:16px;">Schedule imported</p></div></header>
   <div class="screen" style="padding-top:0;">
-    <div class="card" style="background:#E3F1E7;"><p style="margin:0;font-size:13px;font-weight:700;color:#2F8F4E;">✅ ${d.added} day${d.added===1?'':'s'} added for ${lbl(d.start)} – ${lbl(end)}</p><p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">${d.created?`${d.created} new shift${d.created===1?'':'s'} created: ${escHtml(d.names.join(', '))}. `:''}${d.replaced} existing day${d.replaced===1?'':'s'} replaced.</p></div>
+    <div class="card" style="background:#E3F1E7;"><p style="margin:0;font-size:13px;font-weight:700;color:#2F8F4E;">✅ ${d.added} day${d.added===1?'':'s'} added for ${lbl(d.start)} – ${lbl(end)}</p><p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">${d.created?`${d.created} new shift${d.created===1?'':'s'} created: ${escHtml(d.names.join(', '))}. `:''}${d.replaced} existing day${d.replaced===1?'':'s'} replaced.${d.evCount?` ${d.evCount} event${d.evCount===1?'':'s'} &amp; reservation${d.evCount===1?'':'s'} added.`:''}</p></div>
     <button class="btn" style="margin-top:12px;" onclick="ui.teamScheduleWeekStart='${d.start}';ui.screen='team-schedule';render()">View Team Schedule</button>
     <button class="btn btn-secondary" style="margin-top:8px;" onclick="ui.screen='shifts-manage';render()">Done</button>
   </div>`;
@@ -3772,7 +3802,10 @@ function renderAttendancePhotoModal(){
 }
 
 const SHIFT_COLORS = ['#7FD1AE','#8BD46E','#7FE8D0','#8FC7F0','#F2A6A0','#C6A8F0','#F0C57F'];
-const DAY_LETTERS = ['Su','M','T','W','Th','F','Sa'];
+const DAY_LETTERS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const RES_COLOR = '#1F4E79';
+function evKind(e){ return e.kind==='reservation' ? 'reservation' : 'event'; }
+function evKindLabel(e){ return evKind(e)==='reservation' ? '🍽 Table reservation' : '🎉 Event'; }
 const DAYOFF_COLOR = '#F8DC6A';
 function txtOn(bg){ const m=/^#?([0-9a-f]{6})$/i.exec(bg||''); if(!m) return '#20261F'; const n=parseInt(m[1],16); const l=(0.299*(n>>16)+0.587*((n>>8)&255)+0.114*(n&255)); return l<140?'#fff':'#20261F'; }
 const OTHER_SHIFT_COLOR = '#D9D8D0';
@@ -3820,14 +3853,14 @@ function eventsListHtml(dates){
   const rows = evs.map(e=>{
     const day = new Date(e.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'});
     const t = formatTimeShort(e.time||'00:00') + (e.endTime ? ' to ' + formatTimeShort(e.endTime) : '');
-    return `<div style="padding:8px 0;border-top:1px solid var(--border);"><p style="font-size:12px;font-weight:600;margin:0;">${escHtml(e.title)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${day} · ${t}</p></div>`;
+    return `<div style="padding:8px 0;border-top:1px solid var(--border);"><p style="font-size:12px;font-weight:600;margin:0;">${escHtml(e.title)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${evKindLabel(e)} · ${day} · ${t}</p></div>`;
   }).join('');
   return `<div class="card" style="margin-top:12px;padding:4px 16px 6px;"><p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 2px;">EVENTS AND RESERVATIONS THIS WEEK</p>${rows}</div>`;
 }
-function scheduleLegendHtml(withEvents, legendMap){
+function scheduleLegendHtml(hasEv, hasRes, legendMap){
   const chip = (c,l)=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-secondary);margin:0 10px 4px 0;"><span style="width:12px;height:12px;border-radius:3px;background:${c};display:inline-block;flex:none;"></span>${escHtml(l)}</span>`;
   const used = Object.keys(legendMap||{}).map(c=>chip(c, legendMap[c].slice(0,3).join(' / ') + (legendMap[c].length>3?' ...':''))).join('');
-  return `<div style="margin-top:8px;">${used}${chip(DAYOFF_COLOR,'Day off')}${withEvents?chip('#F0913F','Event or reservation'):''}</div>`;
+  return `<div style="margin-top:8px;">${used}${chip(DAYOFF_COLOR,'Day off')}${hasEv?chip('#F0913F','Event'):''}${hasRes?chip(RES_COLOR,'Table reservation'):''}</div>`;
 }
 function shiftColorFor(shiftId){
   let hash = 0;
@@ -3846,20 +3879,28 @@ function renderScheduleTable(usersToShow, weekStart){
     const d = new Date(ds+'T00:00:00');
     return { ds, letter: DAY_LETTERS[d.getDay()], num: d.getDate() };
   });
-  const hasEvents = days.some(d=>DB.events.some(e=>e.date===d.ds));
-  const eventsRow = hasEvents ? `<tr>
-    <td style="background:#F0913F;font-weight:700;padding:4px 2px;font-size:8px;">EV</td>
+  const kindRow = (kind, label, bg, fg)=>{
+    const has = days.some(d=>DB.events.some(e=>e.date===d.ds && evKind(e)===kind));
+    if(!has) return '';
+    return `<tr>
+    <td style="background:${bg};color:${fg};font-weight:700;padding:4px 5px;font-size:9px;">${label}</td>
     ${days.map(d=>{
-      const evs = DB.events.filter(e=>e.date===d.ds);
-      return `<td style="background:#F0913F;padding:3px 1px;font-size:7px;text-align:center;line-height:1.1;word-break:break-word;">${evs.map(e=>e.title).join(', ')||''}</td>`;
+      const evs = DB.events.filter(e=>e.date===d.ds && evKind(e)===kind);
+      return `<td style="background:${bg};color:${fg};padding:3px 1px;font-size:7px;text-align:center;line-height:1.15;word-break:break-word;">${evs.map(e=>escHtml(e.title)).join('<br>')||''}</td>`;
     }).join('')}
-  </tr>` : '';
+  </tr>`;
+  };
+  const hasEv = days.some(d=>DB.events.some(e=>e.date===d.ds && evKind(e)==='event'));
+  const hasRes = days.some(d=>DB.events.some(e=>e.date===d.ds && evKind(e)==='reservation'));
+  const hasEvents = hasEv || hasRes;
+  const eventsRow = kindRow('event','EVENTS','#F0913F','#20261F');
+  const reservationsRow = kindRow('reservation','RESERVATIONS',RES_COLOR,'#fff');
   const hasHolidays = days.some(d=>holidayOn(d.ds));
   const holidayRow = hasHolidays ? `<tr>
-    <td style="background:#F4B6C2;font-weight:700;padding:4px 2px;font-size:8px;">HOL</td>
+    <td style="background:#F4B6C2;font-weight:700;padding:4px 5px;font-size:9px;">HOLIDAY</td>
     ${days.map(d=>{
       const h = holidayOn(d.ds);
-      return `<td style="background:${h?'#F4B6C2':'#fff'};padding:3px 1px;font-size:7px;text-align:center;line-height:1.1;word-break:break-word;font-weight:700;">${h?(h.type==='regular'?'REG':'SPL'):''}</td>`;
+      return `<td style="background:${h?'#F4B6C2':'#fff'};padding:3px 1px;font-size:7px;text-align:center;line-height:1.1;word-break:break-word;font-weight:700;">${h?(h.type==='regular'?'Regular':'Special'):''}</td>`;
     }).join('')}
   </tr>` : '';
   const headerRow = `<tr>
@@ -3880,9 +3921,9 @@ function renderScheduleTable(usersToShow, weekStart){
   }).join('');
   return `<div style="border-radius:10px;border:1px solid var(--border);overflow:hidden;">
     <table class="sched-tbl" style="border-collapse:collapse;width:100%;table-layout:fixed;"><colgroup><col style="width:24%"></colgroup>
-      ${eventsRow}${holidayRow}${headerRow}${bodyRows}
+      ${eventsRow}${reservationsRow}${holidayRow}${headerRow}${bodyRows}
     </table>
-  </div>${scheduleLegendHtml(hasEvents, legendMap)}${eventsListHtml(days.map(d=>d.ds))}`;
+  </div>${scheduleLegendHtml(hasEv, hasRes, legendMap)}${eventsListHtml(days.map(d=>d.ds))}`;
 }
 function openMyScheduleScreen(){ ui.screen='my-schedule'; ui.myScheduleWeekStart = dateStr(mondayOf(new Date())); render(); }
 function shiftMyScheduleWeek(delta){ ui.myScheduleWeekStart = addDays(ui.myScheduleWeekStart, delta*7); render(); }
@@ -4117,13 +4158,13 @@ function renderEventsManage(){
     const dayEvents = DB.events.filter(e=>e.date===ds).sort((a,b)=>a.time.localeCompare(b.time));
     const evHtml = dayEvents.map(e=>`
       <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;">
-        <span style="font-size:12px;">🎉 ${formatEventTime(e)} — ${e.title}</span>
+        <span style="font-size:12px;">${evKind(e)==='reservation'?'🍽':'🎉'} ${formatEventTime(e)} — ${escHtml(e.title)}</span>
         <button class="link-btn" style="color:var(--urgent);" onclick="deleteEvent('${e.id}')">✕</button>
       </div>`).join('');
     return `<div style="padding:8px 0;border-bottom:1px solid var(--border);">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <p style="font-size:12px;font-weight:600;margin:0;">${label}</p>
-        <button class="link-btn" onclick="openEventModal('${ds}')">+ Add event</button>
+        <button class="link-btn" onclick="openEventModal('${ds}')">+ Add</button>
       </div>
       ${evHtml}
     </div>`;
@@ -4140,18 +4181,26 @@ function renderEventsManage(){
   </div>`;
 }
 function openEventModal(ds){
-  ui.modal = {type:'event-form', date:ds};
+  ui.modal = {type:'event-form', date:ds, kind:'', draft:{time:'12:00', end:'', title:''}};
+  render();
+}
+function setEventKind(k){
+  const g = id=>document.getElementById(id);
+  ui.modal.draft = {time:g('ev-time').value, end:g('ev-endtime').value, title:g('ev-title').value};
+  ui.modal.kind = k;
   render();
 }
 function saveEvent(){
   const time = document.getElementById('ev-time').value || '00:00';
   const endTime = document.getElementById('ev-endtime').value || '';
   const title = document.getElementById('ev-title').value.trim();
-  if(!title){ showToast('Give the event a name'); return; }
+  const kind = ui.modal.kind;
+  if(!kind){ showToast('Choose Event or Table reservation'); return; }
+  if(!title){ showToast(kind==='reservation'?'Add the name and number of guests':'Give the event a name'); return; }
   const u = currentUser();
-  DB.events.push({id:uid('ev'), date:ui.modal.date, time, endTime, title, createdBy:u.name});
+  DB.events.push({id:uid('ev'), date:ui.modal.date, time, endTime, title, kind, createdBy:u.name});
   persist(['events']);
-  logActivity(`added event "${title}" on ${ui.modal.date}`);
+  logActivity(`added ${kind==='reservation'?'table reservation':'event'} "${title}" on ${ui.modal.date}`);
   closeModal();
 }
 function deleteEvent(id){
@@ -4216,15 +4265,20 @@ function renderShiftFormModal(){
 
 function renderEventFormModal(){
   const d = new Date(ui.modal.date+'T00:00:00').toLocaleDateString([], {weekday:'long', month:'short', day:'numeric'});
+  const dr = ui.modal.draft || {time:'12:00', end:'', title:''};
+  const k = ui.modal.kind;
+  const seg = (v,label)=>`<button type="button" onclick="setEventKind('${v}')" style="flex:1;padding:12px 4px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;border:${k===v?'2px solid var(--accent)':'1px solid var(--border)'};background:${k===v?'var(--accent-light,#E1ECE7)':'var(--surface)'};color:var(--text);">${label}</button>`;
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
-      <p class="modal-title">Add event</p>
-      <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 14px;">${d}</p>
+      <p class="modal-title">Add event or reservation</p>
+      <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 12px;">${d}</p>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 6px;">What is it?</p>
+      <div style="display:flex;gap:8px;margin-bottom:14px;">${seg('event','🎉 Event')}${seg('reservation','🍽 Table reservation')}</div>
       <div style="display:flex;gap:8px;">
-        <div class="field" style="flex:1;"><label>Start time</label><input id="ev-time" type="time" value="12:00" /></div>
-        <div class="field" style="flex:1;"><label>End time (optional)</label><input id="ev-endtime" type="time" /></div>
+        <div class="field" style="flex:1;"><label>Start time</label><input id="ev-time" type="time" value="${dr.time||'12:00'}" /></div>
+        <div class="field" style="flex:1;"><label>End time (optional)</label><input id="ev-endtime" type="time" value="${dr.end||''}" /></div>
       </div>
-      <div class="field"><label>Event / reservation</label><input id="ev-title" placeholder="e.g. Birthday reservation for 20" /></div>
+      <div class="field"><label>${k==='reservation'?'Name and number of guests':'Event name'}</label><input id="ev-title" value="${escHtml(dr.title||'')}" placeholder="${k==='reservation'?'e.g. Santos family, 20 guests':'e.g. Artistic Events Opening Show'}" /></div>
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
         <button type="button" class="btn" onclick="saveEvent()">Save</button>

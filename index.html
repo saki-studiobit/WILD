@@ -160,6 +160,7 @@
   .lockbtn{background:#EEEBE3 !important;color:#8d8a80 !important;border:1px dashed var(--border) !important;}
   .lockbtn small{display:block;font-size:10px;font-weight:600;margin-top:2px;}
   #watermark-fixed{position:fixed;bottom:1px;left:0;right:0;max-width:460px;margin:0 auto;text-align:center;font-size:9px;color:rgba(34,39,31,0.28);pointer-events:none;z-index:2;padding-bottom:1px;}
+.sched-tbl td,.sched-tbl th{border:1px solid #B9B6AA;}
 </style>
 </head>
 <body>
@@ -167,6 +168,7 @@
 <div id="watermark-fixed"></div>
 <input type="file" id="hidden-photo-input" accept="image/*" style="display:none" onchange="handleModalPhoto(event)" />
 <input type="file" id="hidden-attend-input" accept="image/*" capture="user" style="display:none" onchange="handleAttendancePhoto(event)" />
+<input type="file" id="hidden-schedule-csv-input" accept=".csv,text/csv" style="display:none" onchange="importScheduleCSV(event)" />
 <input type="file" id="hidden-recipe-csv-input" accept=".csv,text/csv" style="display:none" onchange="importRecipeCSV(event)" />
 <input type="file" id="hidden-inventory-csv-input" accept=".csv,text/csv" style="display:none" onchange="importInventoryCSV(event)" />
 
@@ -240,7 +242,7 @@ function uid(p){ return p+'_'+Math.random().toString(36).slice(2,9); }
 function currentUser(){ return DB.users.find(u=>u.id===session.userId) || null; }
 function isMgr(u){ return u && (u.role==='manager'||u.role==='owner'); }
 function isOwner(u){ return u && u.role==='owner'; }
-function initials(name){ return name.split(' ').map(w=>w[0]).slice(0,2).join('').toUpperCase(); }
+function initials(name){ const w = name.trim().split(/\s+/); return w.length===1 ? w[0].slice(0,3).toUpperCase() : w.map(x=>x[0]).slice(0,2).join('').toUpperCase(); }
 
 function defaultLocations(){
   return [
@@ -427,6 +429,7 @@ async function handleRegister(){
   const passwordHash = await hashPassword(password, salt);
   const user = {id:uid('u'), name, email, passwordHash, salt, role, phone:''};
   DB.users.push(user);
+  migratePendingFor(user);
   persist(['users','invites']);
   session = {userId:user.id};
   saveLocal('inv_session', session);
@@ -1497,6 +1500,304 @@ function deleteShift(shiftId){
     persist(['shifts','schedule']);
   });
 }
+
+/* ---------- schedule CSV import ---------- */
+const SI_PALETTE = ['#C6A8F0','#F2A6A0','#F0C57F','#F4B6C2'];
+const SI_NAME_COLORS = {'Morning':'#9CF5E5','Whole Duty':'#4FA68E','Mid':'#4F9CF2','Closing':'#8EEA55','Closing OT':'#2F6B2B'};
+const SI_DAYS = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+const SI_MONTHS = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+function siTime(tok){
+  const m = /^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm|mn|nn|noon|midnight|a|p)?\s*$/i.exec(String(tok||''));
+  if(!m) return null;
+  let h = parseInt(m[1],10); const min = m[2] ? parseInt(m[2],10) : 0;
+  const suf = (m[3]||'').toLowerCase();
+  if(min>59) return null;
+  if(suf==='mn' || suf==='midnight'){ if(h!==12) return null; h = 0; }
+  else if(suf==='nn' || suf==='noon'){ if(h!==12) return null; h = 12; }
+  else if(suf==='am' || suf==='a'){ if(h<1||h>12) return null; if(h===12) h = 0; }
+  else if(suf==='pm' || suf==='p'){ if(h<1||h>12) return null; if(h!==12) h += 12; }
+  else if(h>23) return null;
+  return String(h).padStart(2,'0')+':'+String(min).padStart(2,'0');
+}
+function siRange(txt){
+  const parts = String(txt).replace(/[–—]/g,'-').split(/\s*(?:-|\bto\b)\s*/i);
+  if(parts.length!==2) return null;
+  const a = siTime(parts[0]), b = siTime(parts[1]);
+  return (a && b) ? {timeIn:a, timeOut:b} : null;
+}
+function siCell(raw){
+  const t = String(raw||'').trim();
+  if(!t) return {kind:'off'};
+  if(/^(day\s*off|off|rest\s*day|rd|x)$/i.test(t)) return {kind:'off'};
+  const pieces = t.split(/\s*(?:\+|&|\/|\n|,)\s*/).filter(Boolean);
+  const ranges = pieces.map(siRange);
+  if(ranges.length && ranges.every(Boolean)){
+    if(ranges.length===1) return {kind:'shift', key:ranges[0].timeIn+'-'+ranges[0].timeOut, ...ranges[0]};
+    return {kind:'custom', parts:ranges};
+  }
+  return {kind:'bad', text:t};
+}
+function siGuessName(a,b){
+  const hi = parseInt(a.slice(0,2),10), ho = parseInt(b.slice(0,2),10);
+  let n = siTimeLabel(a,b);
+  if(hi<12 && ho>0 && ho<=18) n = 'Morning';
+  else if(hi<12 && (ho===0 || ho>18)) n = 'Whole Duty';
+  else if(hi>=12 && ho>=1 && ho<=5) n = 'Closing OT';
+  else if(hi>=12 && (ho===0 || ho>=21)) n = 'Closing';
+  else if(hi>=12) n = 'Mid';
+  let base = n, i = 2;
+  while(DB.shifts.some(x=>x.name.toLowerCase()===n.toLowerCase())) n = base+' '+(i++);
+  return n;
+}
+function siTimeLabel(a,b){ return formatTimeShort(a)+'–'+formatTimeShort(b); }
+function siFindWeek(rows, hdrIdx, cols, names){
+  // 1) a "Nov 30 - Dec 6" style title above the table; 2) fallback to the day numbers
+  const top = rows.slice(0, hdrIdx+1).map(r=>r.join(' ')).join(' ');
+  const nums = cols.map(c=>{ const m = /(\d{1,2})\s*$/.exec(String(rows[hdrIdx][c]).trim()); return m ? parseInt(m[1],10) : null; });
+  const cand = [];
+  const re = /([A-Za-z]{3,9})\.?\s+(\d{1,2})\s*(?:-|–|to)\s*(?:([A-Za-z]{3,9})\.?\s+)?(\d{1,2})/g;
+  let m;
+  while((m = re.exec(top))){
+    const mi = SI_MONTHS.indexOf(m[1].slice(0,3).toLowerCase());
+    if(mi>-1) cand.push({mi, d:parseInt(m[2],10)});
+  }
+  const now = new Date();
+  const ok = (start)=> cols.every((c,i)=>{
+    const ds = addDays(start,i); const d = new Date(ds+'T00:00:00');
+    return SI_DAYS[d.getDay()].startsWith(names[i]) && (nums[i]==null || nums[i]===d.getDate());
+  });
+  for(const c of cand){
+    for(const y of [now.getFullYear(), now.getFullYear()+1, now.getFullYear()-1]){
+      const start = y+'-'+String(c.mi+1).padStart(2,'0')+'-'+String(c.d).padStart(2,'0');
+      if(ok(start)) return start;
+    }
+  }
+  for(let k=-60;k<=120;k++){
+    const start = addDays(dateStr(now), k);
+    if(ok(start) && nums[0]!=null) return start;
+  }
+  return null;
+}
+function pendingId(label){ return 'pending:'+csvNorm(label).replace(/ /g,'-'); }
+function pendingPeople(){
+  const seen = {};
+  DB.schedule.forEach(e=>{ if(String(e.userId).startsWith('pending:') && !seen[e.userId]) seen[e.userId] = {id:e.userId, name:e.pendingName||e.userId.slice(8), pending:true}; });
+  return Object.values(seen).sort((a,b)=>a.name.localeCompare(b.name));
+}
+function migratePendingFor(user){
+  const n = csvNorm(user.name); if(!n) return;
+  const first = n.split(' ')[0];
+  let moved = 0;
+  pendingPeople().forEach(p=>{
+    const pn = csvNorm(p.name);
+    if(pn===n || pn===first || pn.split(' ')[0]===first){ moved += assignPendingTo(p.id, user.id, true); }
+  });
+  if(moved) persist(['schedule']);
+}
+function assignPendingTo(pid, userId, quiet){
+  let moved = 0;
+  const taken = new Set(DB.schedule.filter(e=>e.userId===userId).map(e=>e.date));
+  DB.schedule = DB.schedule.filter(e=>{ if(e.userId===pid && taken.has(e.date)) return false; return true; });
+  DB.schedule.forEach(e=>{ if(e.userId===pid){ e.userId = userId; delete e.pendingName; moved++; } });
+  if(!quiet) persist(['schedule']);
+  return moved;
+}
+function assignPending(pid, userId){
+  if(!userId || !canManageSchedule(currentUser())) return;
+  const n = assignPendingTo(pid, userId);
+  showToast(n+' day'+(n===1?'':'s')+' moved');
+  render();
+}
+function removePending(pid){
+  if(!canManageSchedule(currentUser())) return;
+  const p = pendingPeople().find(x=>x.id===pid); if(!p) return;
+  openConfirmModal(`Remove ${escHtml(p.name)}'s imported schedule? This deletes those days.`, ()=>{
+    DB.schedule = DB.schedule.filter(e=>e.userId!==pid);
+    persist(['schedule']);
+    logActivity(`removed the imported schedule for ${p.name} (not signed up yet)`);
+  });
+}
+function siMatchUser(label){
+  const n = csvNorm(label); if(!n) return '';
+  const users = DB.users.filter(u=>!isOwner(u));
+  let u = users.find(x=>csvNorm(x.name)===n)
+    || users.find(x=>csvNorm(x.name).split(' ')[0]===n.split(' ')[0])
+    || users.find(x=>csvNorm(x.name).startsWith(n) || n.startsWith(csvNorm(x.name)));
+  return u ? u.id : '';
+}
+function importScheduleCSV(e){
+  readCsvForImport(e, 'schedule', (rows)=>{
+    let hdrIdx = -1, cols = [], names = [];
+    for(let i=0;i<rows.length && hdrIdx<0;i++){
+      const found = [];
+      rows[i].forEach((c,j)=>{ const n = csvNorm(c).split(' ')[0]; const d = SI_DAYS.findIndex(x=>n.length>=3 && x.startsWith(n)); if(d>-1) found.push({j, name:SI_DAYS[d]}); });
+      if(found.length>=5){
+        hdrIdx = i;
+        const d0 = SI_DAYS.indexOf(found[0].name);
+        cols = [0,1,2,3,4,5,6].map(k=>found[0].j+k);
+        names = [0,1,2,3,4,5,6].map(k=>SI_DAYS[(d0+k)%7].slice(0,3));
+      }
+    }
+    if(hdrIdx<0){ showImportResult("Couldn't find the days", ['The header row should have Monday to Sunday, for example "MONDAY 30". Nothing was changed.'], false); return; }
+    const start = siFindWeek(rows, hdrIdx, cols, names);
+    if(!start){ showImportResult("Couldn't find the dates", ['Make sure the title has the week (for example "NOV 30 - DEC 6") and the header has the days (for example "MONDAY 30"). Nothing was changed.'], false); return; }
+    const nameCol = cols[0]-1 >= 0 ? cols[0]-1 : 0;
+    const people = [];
+    for(let i=hdrIdx+1;i<rows.length;i++){
+      const r = rows[i];
+      const label = String(r[nameCol]||'').trim();
+      const cells = cols.map(c=>siCell(r[c]));
+      const rawAny = cols.some(c=>String(r[c]||'').trim()!=='');
+      if(!label || !rawAny) continue;
+      people.push({label, userId: siMatchUser(label) || '__pending__', cells});
+    }
+    if(!people.length){ showImportResult('No people found', ['I could not find any rows with names and shifts under the day headers. Nothing was changed.'], false); return; }
+    const keys = {};
+    people.forEach(p=>p.cells.forEach(c=>{ if(c.kind==='shift' && !keys[c.key]) keys[c.key] = {timeIn:c.timeIn, timeOut:c.timeOut}; }));
+    const shiftMap = {}; let pi = 0;
+    Object.keys(keys).sort().forEach(k=>{
+      const ex = DB.shifts.find(sh=>normTime(sh.timeIn)+'-'+normTime(sh.timeOut)===k);
+      if(ex) shiftMap[k] = {choice:ex.id};
+      else { const gn = siGuessName(keys[k].timeIn, keys[k].timeOut); const baseName = gn.replace(/ \d+$/,''); shiftMap[k] = {choice:'__new__', name:gn, color:SI_NAME_COLORS[baseName] || SI_PALETTE[pi++ % SI_PALETTE.length]}; }
+      if(shiftMap[k].choice==='__new__'){
+        const taken = Object.keys(shiftMap).filter(x=>x!==k && shiftMap[x].name).map(x=>shiftMap[x].name.toLowerCase());
+        const base = shiftMap[k].name; let c = 2;
+        while(taken.includes(shiftMap[k].name.toLowerCase())) shiftMap[k].name = base+' '+(c++);
+      }
+      shiftMap[k].timeIn = keys[k].timeIn; shiftMap[k].timeOut = keys[k].timeOut;
+    });
+    ui.schedImport = {start, people, shiftMap};
+    ui.screen = 'schedule-import';
+    render();
+  });
+}
+function siSync(){
+  const si = ui.schedImport; if(!si) return;
+  Object.keys(si.shiftMap).forEach((k,i)=>{ const el = document.getElementById('si-name-'+i); if(el) si.shiftMap[k].name = el.value; });
+}
+function siPerson(i, v){ siSync(); ui.schedImport.people[i].userId = v; render(); }
+function siShift(k, v){ siSync(); ui.schedImport.shiftMap[decodeURIComponent(k)].choice = v; render(); }
+function siInfo(c){
+  const si = ui.schedImport;
+  if(c.kind==='off') return {text:'OFF', bg:DAYOFF_COLOR};
+  if(c.kind==='custom') return {text:c.parts.map(p=>formatTimeShort(p.timeIn)+'<br>'+formatTimeShort(p.timeOut)).join('<br>'), bg:OTHER_SHIFT_COLOR};
+  if(c.kind==='bad') return {text:'?', bg:'#F7C6C0'};
+  const m = si.shiftMap[c.key];
+  const sh = m.choice!=='__new__' ? DB.shifts.find(x=>x.id===m.choice) : null;
+  const bg = sh ? colorOfParts([sh]) : (m.color||OTHER_SHIFT_COLOR);
+  const tin = sh ? sh.timeIn : c.timeIn, tout = sh ? sh.timeOut : c.timeOut;
+  return {text:formatTimeShort(tin)+'<br>'+formatTimeShort(tout), bg};
+}
+function renderScheduleImport(){
+  const si = ui.schedImport;
+  if(!si) return `<header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.screen='shifts-manage';render()">‹</button></div></header>`;
+  const end = addDays(si.start,6);
+  const lbl = d=>new Date(d+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'});
+  const staff = DB.users.filter(u=>!isOwner(u));
+  const peopleRows = si.people.map((p,i)=>{
+    const matched = p.userId && p.userId!=='__pending__';
+    const pend = p.userId==='__pending__';
+    const col = matched ? '#2F8F4E' : pend ? '#B7791F' : 'var(--urgent)';
+    return `<div class="team-row" style="gap:8px;">
+      <span style="font-size:12px;font-weight:600;flex:1;">${escHtml(p.label)}</span>
+      <select class="role-select" style="width:170px;font-size:12px;border:none;background:transparent;color:${col};font-weight:700;text-align-last:right;" onchange="siPerson(${i}, this.value)">
+        ${staff.map(u=>`<option value="${u.id}" ${u.id===p.userId?'selected':''}>${u.id===p.userId?'✓ ':''}${escHtml(u.name)}</option>`).join('')}
+        <option value="__pending__" ${pend?'selected':''}>${pend?'⏳ ':''}Not signed up yet</option>
+        <option value="" ${p.userId===''?'selected':''}>Skip this row</option>
+      </select>
+    </div>`;
+  }).join('');
+  const keys = Object.keys(si.shiftMap);
+  const shiftRows = keys.length ? keys.map((k,i)=>{
+    const m = si.shiftMap[k];
+    const opts = DB.shifts.map(sh=>`<option value="${sh.id}" ${m.choice===sh.id?'selected':''}>${escHtml(sh.name)} (${siTimeLabel(sh.timeIn,sh.timeOut)})</option>`).join('') + `<option value="__new__" ${m.choice==='__new__'?'selected':''}>New shift</option>`;
+    return `<div style="padding:8px 0;border-top:1px solid var(--border);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span style="font-size:13px;font-weight:600;">${siTimeLabel(m.timeIn,m.timeOut)}</span><select class="role-select" style="width:170px;font-size:12px;" onchange="siShift('${encodeURIComponent(k)}', this.value)">${opts}</select></div>
+      ${m.choice==='__new__'?`<input id="si-name-${i}" value="${escHtml(m.name||'')}" placeholder="Name this new shift" style="margin-top:6px;width:100%;font-size:13px;" />`:''}
+    </div>`;
+  }).join('') : '<p style="font-size:12px;color:var(--text-muted);margin:6px 0 0;">No shift times found.</p>';
+  const dayHdr = [0,1,2,3,4,5,6].map(o=>{ const d = new Date(addDays(si.start,o)+'T00:00:00'); return `<th style="background:#C9C9C9;padding:4px 1px;font-size:9px;line-height:1.2;">${DAY_LETTERS[d.getDay()]}<br>${d.getDate()}</th>`; }).join('');
+  const body = si.people.map(p=>{
+    const u = p.userId==='__pending__' ? {name:p.label} : DB.users.find(x=>x.id===p.userId);
+    return `<tr><td style="background:#EEEDE6;padding:4px 2px;font-size:10px;font-weight:700;text-align:left;line-height:1.2;word-break:break-word;padding-left:5px;${u?'':'opacity:.5;'}">${escHtml(u?u.name:'—')}</td>${p.cells.map(c=>{ const f = siInfo(c); return `<td style="background:${f.bg};padding:4px 1px;font-size:9px;text-align:center;font-weight:700;color:${txtOn(f.bg)};line-height:1.25;${u?'':'opacity:.45;'}">${f.text}</td>`; }).join('')}</tr>`;
+  }).join('');
+  const bad = si.people.reduce((n,p)=>n+p.cells.filter(c=>c.kind==='bad').length,0);
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.schedImport=null;ui.screen='shifts-manage';render()">‹</button><p class="greet" style="font-size:16px;">Import schedule</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <div class="card" style="margin-bottom:10px;"><p style="margin:0;font-size:13px;font-weight:700;">Week: ${lbl(si.start)} – ${lbl(end)}, ${end.slice(0,4)}</p><p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${si.people.length} row${si.people.length===1?'':'s'} found. Nothing is saved until you tap Import.</p></div>
+    <div class="section-title">People</div><div class="card">${peopleRows}</div>
+    <div class="section-title">Shifts found</div><div class="card" style="padding-top:2px;">${shiftRows}<p style="font-size:11px;color:var(--text-muted);margin:8px 0 0;">Pick an existing shift, or "New shift" to create it from the times.</p></div>
+    <div class="section-title">How the week will look</div>
+    <div style="border-radius:10px;border:1px solid var(--border);overflow:hidden;"><table class="sched-tbl" style="border-collapse:collapse;width:100%;table-layout:fixed;"><colgroup><col style="width:24%"></colgroup><tr><th style="background:#C9C9C9;padding:4px 2px;font-size:9px;">STAFF</th>${dayHdr}</tr>${body}</table></div>
+    ${bad?`<p style="font-size:11px;color:var(--urgent);margin:8px 0 0;">${bad} cell${bad===1?'':'s'} marked ? could not be read. Those days stay as they are now.</p>`:''}
+    ${si.people.some(p=>p.userId==='__pending__')?`<p style="font-size:11px;color:#B7791F;margin:10px 0 0;">⏳ "Not signed up yet": the schedule is saved under that name. When they register with the same name, it attaches to their account automatically.</p>`:''}
+    <p style="font-size:11px;color:var(--text-muted);margin:10px 0 10px;">Existing schedules for these people on these dates will be replaced. Rows set to Skip are not imported.</p>
+    <button class="btn" onclick="applyScheduleImport()">Import schedule</button>
+    <button class="btn btn-secondary" style="margin-top:8px;" onclick="ui.schedImport=null;ui.screen='shifts-manage';render()">Cancel</button>
+  </div>`;
+}
+function applyScheduleImport(){
+  siSync();
+  const si = ui.schedImport; if(!si || !canManageSchedule(currentUser())) return;
+  const idOf = p=>p.userId==='__pending__' ? pendingId(p.label) : p.userId;
+  const used = si.people.filter(p=>p.userId).map(idOf);
+  if(!used.length){ showToast('Choose at least one person'); return; }
+  if(new Set(used).size!==used.length){ showToast('Two rows are set to the same person'); return; }
+  const needed = new Set();
+  si.people.filter(p=>p.userId).forEach(p=>p.cells.forEach(c=>{ if(c.kind==='shift') needed.add(c.key); }));
+  const newNames = [];
+  for(const k of needed){
+    const m = si.shiftMap[k];
+    if(m.choice==='__new__'){
+      const nm = String(m.name||'').trim();
+      if(!nm){ showToast('Name the new shift '+siTimeLabel(m.timeIn,m.timeOut)); return; }
+      if(DB.shifts.some(x=>x.name.toLowerCase()===nm.toLowerCase()) || newNames.some(x=>x.toLowerCase()===nm.toLowerCase())){ showToast('A shift named "'+nm+'" already exists'); return; }
+      newNames.push(nm);
+    }
+  }
+  const idFor = {}; let created = 0;
+  for(const k of needed){
+    const m = si.shiftMap[k];
+    if(m.choice==='__new__'){
+      const sh = {id:uid('shift'), name:String(m.name).trim(), timeIn:normTime(m.timeIn), timeOut:normTime(m.timeOut), color:m.color||''};
+      DB.shifts.push(sh); idFor[k] = sh.id; created++;
+    } else idFor[k] = m.choice;
+  }
+  let added = 0, replaced = 0;
+  si.people.filter(p=>p.userId).forEach(p=>{
+    const uidv = idOf(p);
+    const extra = p.userId==='__pending__' ? {pendingName:p.label.charAt(0).toUpperCase()+p.label.slice(1).toLowerCase()} : {};
+    p.cells.forEach((c,i)=>{
+      if(c.kind==='bad') return;
+      const ds = addDays(si.start,i);
+      const before = DB.schedule.length;
+      DB.schedule = DB.schedule.filter(x=>!(x.userId===uidv && x.date===ds));
+      if(DB.schedule.length<before) replaced++;
+      if(c.kind==='shift'){ DB.schedule.push({id:uid('sch'), userId:uidv, date:ds, shiftId:idFor[c.key], ...extra}); added++; }
+      else if(c.kind==='custom'){ DB.schedule.push({id:uid('sch'), userId:uidv, date:ds, custom:c.parts.map(x=>({timeIn:x.timeIn,timeOut:x.timeOut})), color:'', ...extra}); added++; }
+    });
+  });
+  persist(['shifts','schedule']);
+  logActivity(`imported the staff schedule for ${si.start} (${added} days)`);
+  ui.schedImportDone = {start:si.start, added, replaced, created, names:newNames};
+  ui.schedImport = null;
+  ui.screen = 'schedule-import-done';
+  render();
+}
+function renderScheduleImportDone(){
+  const d = ui.schedImportDone || {added:0,replaced:0,created:0,names:[]};
+  const end = addDays(d.start||dateStr(new Date()),6);
+  const lbl = x=>new Date(x+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'});
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.screen='shifts-manage';render()">‹</button><p class="greet" style="font-size:16px;">Schedule imported</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <div class="card" style="background:#E3F1E7;"><p style="margin:0;font-size:13px;font-weight:700;color:#2F8F4E;">✅ ${d.added} day${d.added===1?'':'s'} added for ${lbl(d.start)} – ${lbl(end)}</p><p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">${d.created?`${d.created} new shift${d.created===1?'':'s'} created: ${escHtml(d.names.join(', '))}. `:''}${d.replaced} existing day${d.replaced===1?'':'s'} replaced.</p></div>
+    <button class="btn" style="margin-top:12px;" onclick="ui.teamScheduleWeekStart='${d.start}';ui.screen='team-schedule';render()">View Team Schedule</button>
+    <button class="btn btn-secondary" style="margin-top:8px;" onclick="ui.screen='shifts-manage';render()">Done</button>
+  </div>`;
+}
+function openScheduleCsvPicker(){ document.getElementById('hidden-schedule-csv-input').click(); }
 function openScheduleEditScreen(userId){
   ui.screen='schedule-edit'; ui.scheduleUserId=userId;
   if(!ui.scheduleWeekStart) ui.scheduleWeekStart = dateStr(mondayOf(new Date()));
@@ -2451,6 +2752,8 @@ function render(){
   if(ui.screen==='shopping-list'){ body = renderShoppingList(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='manage-locations'){ body = renderManageLocations(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='attendance-policy'){ body = renderAttendancePolicy(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='schedule-import'){ body = renderScheduleImport(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='schedule-import-done'){ body = renderScheduleImportDone(); app.innerHTML = body; return; }
   if(ui.screen==='shifts-manage'){ body = renderShiftsManage(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='events-manage'){ body = renderEventsManage(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='schedule-edit'){ body = renderScheduleEdit(); app.innerHTML = body + renderModal(); return; }
@@ -3470,9 +3773,10 @@ function renderAttendancePhotoModal(){
 
 const SHIFT_COLORS = ['#7FD1AE','#8BD46E','#7FE8D0','#8FC7F0','#F2A6A0','#C6A8F0','#F0C57F'];
 const DAY_LETTERS = ['Su','M','T','W','Th','F','Sa'];
-const DAYOFF_COLOR = '#B9B9B1';
+const DAYOFF_COLOR = '#F8DC6A';
+function txtOn(bg){ const m=/^#?([0-9a-f]{6})$/i.exec(bg||''); if(!m) return '#20261F'; const n=parseInt(m[1],16); const l=(0.299*(n>>16)+0.587*((n>>8)&255)+0.114*(n&255)); return l<140?'#fff':'#20261F'; }
 const OTHER_SHIFT_COLOR = '#D9D8D0';
-const SHIFT_PALETTE = ['#8BD46E','#C6A8F0','#F2A6A0','#8FC7F0','#F0C57F','#7FE8D0','#F4B6C2','#D9D8D0'];
+const SHIFT_PALETTE = ['#9CF5E5','#4FA68E','#4F9CF2','#8EEA55','#2F6B2B','#F0913F','#C6A8F0','#F2A6A0','#F4B6C2','#D9D8D0'];
 function swatchPickerHtml(inputId, current){
   const btn = (c,label)=>`<button type="button" data-sw="${inputId}" data-c="${c}" onclick="pickSwatch('${inputId}','${c}')" aria-label="${label}" style="width:34px;height:34px;border-radius:8px;border:${(current||'')===c?'3px solid var(--text)':'1px solid var(--border)'};background:${c||'transparent'};font-size:10px;color:var(--text-muted);padding:0;cursor:pointer;">${c?'':'Auto'}</button>`;
   return `<div id="${inputId}-wrap" style="display:flex;flex-wrap:wrap;gap:8px;">${btn('','Automatic color')}${SHIFT_PALETTE.map(c=>btn(c,'Color '+c)).join('')}</div><input type="hidden" id="${inputId}" value="${current||''}" />`;
@@ -3523,7 +3827,7 @@ function eventsListHtml(dates){
 function scheduleLegendHtml(withEvents, legendMap){
   const chip = (c,l)=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-secondary);margin:0 10px 4px 0;"><span style="width:12px;height:12px;border-radius:3px;background:${c};display:inline-block;flex:none;"></span>${escHtml(l)}</span>`;
   const used = Object.keys(legendMap||{}).map(c=>chip(c, legendMap[c].slice(0,3).join(' / ') + (legendMap[c].length>3?' ...':''))).join('');
-  return `<div style="margin-top:8px;">${used}${chip(DAYOFF_COLOR,'Day off')}${withEvents?chip('#F6C98B','Event or reservation'):''}</div>`;
+  return `<div style="margin-top:8px;">${used}${chip(DAYOFF_COLOR,'Day off')}${withEvents?chip('#F0913F','Event or reservation'):''}</div>`;
 }
 function shiftColorFor(shiftId){
   let hash = 0;
@@ -3544,10 +3848,10 @@ function renderScheduleTable(usersToShow, weekStart){
   });
   const hasEvents = days.some(d=>DB.events.some(e=>e.date===d.ds));
   const eventsRow = hasEvents ? `<tr>
-    <td style="background:#F6C98B;font-weight:700;padding:4px 2px;font-size:8px;">EV</td>
+    <td style="background:#F0913F;font-weight:700;padding:4px 2px;font-size:8px;">EV</td>
     ${days.map(d=>{
       const evs = DB.events.filter(e=>e.date===d.ds);
-      return `<td style="background:#F6C98B;padding:3px 1px;font-size:7px;text-align:center;line-height:1.1;word-break:break-word;">${evs.map(e=>e.title).join(', ')||''}</td>`;
+      return `<td style="background:#F0913F;padding:3px 1px;font-size:7px;text-align:center;line-height:1.1;word-break:break-word;">${evs.map(e=>e.title).join(', ')||''}</td>`;
     }).join('')}
   </tr>` : '';
   const hasHolidays = days.some(d=>holidayOn(d.ds));
@@ -3570,12 +3874,12 @@ function renderScheduleTable(usersToShow, weekStart){
       const bg = shift ? colorOfParts(parts) : DAYOFF_COLOR;
       if(shift){ const c = bg; if(!legendMap[c]) legendMap[c] = []; const lb = partsLabel(parts); if(!legendMap[c].includes(lb)) legendMap[c].push(lb); }
       const text = parts.length>1 ? parts.map(sh=>`${formatTimeShort(sh.timeIn)}-${formatTimeShort(sh.timeOut)}`).join('<br>') : shift ? `${formatTimeShort(shift.timeIn)}<br>${formatTimeShort(shift.timeOut)}` : 'OFF';
-      return `<td style="background:${bg};padding:4px 1px;font-size:9px;text-align:center;font-weight:700;color:#20261F;line-height:1.25;">${text}</td>`;
+      return `<td style="background:${bg};padding:4px 1px;font-size:9px;text-align:center;font-weight:700;color:${txtOn(bg)};line-height:1.25;">${text}</td>`;
     }).join('');
-    return `<tr><td style="background:#EEEDE6;padding:4px 2px;font-size:10px;font-weight:700;text-align:center;">${initials(u.name)}</td>${cells}</tr>`;
+    return `<tr><td style="background:#EEEDE6;padding:5px 5px;font-size:10px;font-weight:700;text-align:left;line-height:1.2;word-break:break-word;">${escHtml(u.name)}</td>${cells}</tr>`;
   }).join('');
   return `<div style="border-radius:10px;border:1px solid var(--border);overflow:hidden;">
-    <table style="border-collapse:collapse;width:100%;table-layout:fixed;">
+    <table class="sched-tbl" style="border-collapse:collapse;width:100%;table-layout:fixed;"><colgroup><col style="width:24%"></colgroup>
       ${eventsRow}${holidayRow}${headerRow}${bodyRows}
     </table>
   </div>${scheduleLegendHtml(hasEvents, legendMap)}${eventsListHtml(days.map(d=>d.ds))}`;
@@ -3607,7 +3911,7 @@ function renderTeamSchedule(){
   const weekStart = ui.teamScheduleWeekStart;
   const weekEnd = addDays(weekStart, 6);
   const weekLabel = new Date(weekStart+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'}) + ' – ' + new Date(weekEnd+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'});
-  const clockers = DB.users.filter(u=>!isOwner(u));
+  const clockers = [...DB.users.filter(u=>!isOwner(u)), ...pendingPeople()];
   const table = renderScheduleTable(clockers, weekStart);
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Team Schedule</p></div></header>
@@ -3794,8 +4098,10 @@ function renderShiftsManage(){
     <div class="section-title">Shift types</div>
     <div class="card">${shiftRows}</div>
     <button class="btn btn-secondary" onclick="openShiftFormModal(null)">+ Add shift</button>
+    ${canManageSchedule(currentUser()) ? `<button class="btn" style="margin-top:12px;" onclick="openScheduleCsvPicker()">⬆ Import schedule (CSV)</button><p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">Export your sheet as CSV (in Numbers: File &gt; Export To &gt; CSV), then pick the file here.</p>` : ''}
     <div class="section-title">Assign to staff</div>
     <div class="card">${staffRows || '<div class="empty-note">No staff or Team Leaders yet.</div>'}</div>
+    ${pendingPeople().length ? `<div class="section-title">Not signed up yet</div><div class="card">${pendingPeople().map(p=>`<div class="team-row" style="gap:8px;"><div style="flex:1;"><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(p.name)}</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Imported schedule</p></div><select class="role-select" style="width:110px;font-size:11px;" onchange="assignPending('${p.id}', this.value)"><option value="">Assign to…</option>${DB.users.filter(u=>!isOwner(u)).map(u=>`<option value="${u.id}">${escHtml(u.name)}</option>`).join('')}</select><button class="link-btn" style="color:var(--urgent);font-size:11px;" onclick="removePending('${p.id}')">Remove</button></div>`).join('')}</div><p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">When they register with the same name, their days attach automatically.</p>` : ''}
   </div>`;
 }
 function formatEventTime(e){ return e.endTime ? e.time+'–'+e.endTime : e.time; }

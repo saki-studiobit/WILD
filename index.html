@@ -294,6 +294,7 @@ async function init(){
 }
 
 function persist(keys){
+  if(keys.includes('salesReports')) stampOwnerSalesEdit();
   if(keys.includes('users')) saveShared('inv_users', DB.users);
   if(keys.includes('locations')) saveShared('inv_locations', DB.locations);
   if(keys.includes('items')) saveShared('inv_items', DB.items);
@@ -2379,7 +2380,7 @@ function openAttendanceReportScreen(){ ui.screen='attendance-report'; render(); 
 function openAttendancePersonScreen(userId){ ui.screen='attendance-person'; ui.selectedStaffId=userId; render(); }
 function openAttendanceTodayScreen(){ ui.screen='attendance-today'; render(); }
 function openOilLogScreen(){ ui.screen='oil-log'; render(); }
-function backToMain(){ ui.screen='main'; render(); }
+function backToMain(){ ui.screen='main'; ui.salesOwnerEdit = false; render(); }
 function renderAlertList(){
   const filter = ui.alertFilter;
   const groups = groupedProductStatuses().filter(g=>g.status===filter);
@@ -2932,7 +2933,7 @@ function renderHome(){
     <div class="screen" style="padding-top:0;">
       ${eightySixCard}
       ${noShowCard}
-      <button class="btn" style="margin-bottom:10px;background:#2F8F4E;" onclick="openSalesReportScreen()">📊 View Daily Sales Report</button>
+      <button class="btn" style="margin-bottom:10px;background:#2F8F4E;" onclick="openSalesReportScreen()">📊 View Daily Sales Report${pendingSalesRequests().length?` <span style="background:#C0392B;color:#fff;border-radius:99px;padding:2px 8px;font-size:11px;margin-left:6px;">${pendingSalesRequests().length}</span>`:''}</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openMorningPriorityScreen()">🌅 Morning Priority Inventory</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openFreshProduceScreen()">🥬 Fresh Produce Needs &amp; Quality Check</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openShoppingListScreen()">🛒 To Order From Suppliers</button>
@@ -3249,18 +3250,19 @@ function renderTeam(){
   const u = currentUser();
   const visibleUsers = isOwner(u) ? DB.users : DB.users.filter(m=>m.role!=='owner');
   const rows = visibleUsers.map(m=>{
-    let control = `<span class="badge badge-neutral" style="text-transform:capitalize;">${roleLabel(m.role)}</span>`;
+    let control = `<span class="badge badge-neutral" style="text-transform:capitalize;font-size:10px;padding:2px 8px;">${roleLabel(m.role)}</span>`;
     if(isOwner(u) && m.role!=='owner'){
-      control = `<select class="role-select" onchange="changeRole('${m.id}', this.value)">
+      control = `<select class="role-select" style="padding:3px 4px;font-size:11px;border-radius:6px;width:86px;" onchange="changeRole('${m.id}', this.value)">
         <option value="staff" ${m.role==='staff'?'selected':''}>Staff</option>
         <option value="manager" ${m.role==='manager'?'selected':''}>Team Leader</option>
         <option value="owner">Owner</option>
       </select>`;
     }
-    const resetPwBtn = isOwner(u) ? `<button class="link-btn" style="margin-left:8px;" onclick="openResetPasswordModal('${m.id}')">Reset password</button>` : '';
-    const removeBtn = (isOwner(u) && m.id!==u.id && m.role!=='owner') ? `<button class="link-btn" style="margin-left:8px;color:var(--urgent);" onclick="removeUser('${m.id}')">Remove</button>` : '';
+    const resetPwBtn = isOwner(u) ? `<button class="link-btn" style="margin-left:8px;font-size:11px;" onclick="openResetPasswordModal('${m.id}')">Reset password</button>` : '';
+    const removeBtn = (isOwner(u) && m.id!==u.id && m.role!=='owner') ? `<button class="link-btn" style="margin-left:8px;font-size:11px;color:var(--urgent);" onclick="removeUser('${m.id}')">Remove</button>` : '';
     const phoneLine = m.phone ? `<p style="font-size:11px;color:var(--accent);margin:0;"><a href="tel:${m.phone}" style="color:inherit;text-decoration:none;">📞 ${m.phone}</a></p>` : '';
-    return `<div class="team-row"><div class="team-left"><div class="avatar">${initials(m.name)}</div><div><p style="font-size:13px;font-weight:600;margin:0;">${m.name}</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${m.email}</p>${phoneLine}</div></div><div style="display:flex;align-items:center;">${control}${resetPwBtn}${removeBtn}</div></div>`;
+    const hasActions = isOwner(u) && (m.role!=='owner' || true);
+    return `<div class="team-row" style="flex-direction:column;align-items:stretch;gap:8px;"><div class="team-left" style="min-width:0;"><div class="avatar" style="flex:0 0 auto;">${initials(m.name)}</div><div style="min-width:0;"><p style="font-size:13px;font-weight:600;margin:0;">${m.name}</p><p style="font-size:11px;color:var(--text-muted);margin:0;overflow-wrap:anywhere;">${m.email}</p>${phoneLine}</div></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding-left:46px;">${control}${resetPwBtn.replace('margin-left:8px;','')}${removeBtn.replace('margin-left:8px;','')}</div></div>`;
   }).join('');
   const pendingStaffInvites = DB.invites.filter(i=>!i.used && i.role==='staff');
   const pendingManagerInvites = DB.invites.filter(i=>!i.used && i.role==='manager');
@@ -3699,6 +3701,7 @@ function renderModal(){
   if(ui.modal.type==='sales-download-form') return renderSalesDownloadModal();
   if(ui.modal.type==='attendance-photo') return renderAttendancePhotoModal();
   if(ui.modal.type==='locked-feature') return renderLockedModal();
+  if(ui.modal.type==='sales-request') return renderSalesRequestModal();
   if(ui.modal.type==='loy-settings') return renderLoySettingsModal();
   if(ui.modal.type==='loy-range') return renderLoyRangeModal();
   if(ui.modal.type==='confirm-dialog') return renderConfirmModal();
@@ -4593,12 +4596,100 @@ function cashSalesOf(r){ return cashDrawerTotal(r) - (r.cashFunds||0) + drawerEx
 function cashDrawerTotal(r){ return CASH_DENOMS.reduce((s,d)=>s+d*(r.cashDrawer[d]||0),0); }
 function cashFundsBreakdownTotal(r){ return CASH_DENOMS.reduce((s,d)=>s+d*(r.cashFundsBreakdown[d]||0),0); }
 function onlineSalesTotal(r){ return r.online.reduce((s,e)=>s+e.amount,0); }
+/* Sales day closes at 1:30 AM the next morning (staff). After that they must ask management. */
+const SALES_CLOSE_MS = (24*60 + 90) * 60 * 1000;
+function currentSalesDate(){ return dateStr(new Date(Date.now() - 90*60*1000)); }
+function salesWindowOpen(date){
+  const start = new Date(date + 'T00:00:00+08:00').getTime();
+  return Date.now() < start + SALES_CLOSE_MS && date <= dateStr(new Date());
+}
+function salesRequestOf(date){ const r = findSalesReport(date); return r && r.request ? r.request : null; }
 function isSalesReportEditable(date){
   const u = currentUser();
-  if(isOwner(u) || date!==dateStr(new Date())) return false;
+  if(isOwner(u)) return !!ui.salesOwnerEdit;
   const r = findSalesReport(date);
   if(r && r.reportLocked) return false;
-  return true;
+  if(salesWindowOpen(date)) return true;
+  return !!(r && r.request && r.request.status==='approved');
+}
+function stampOwnerSalesEdit(){
+  const u = currentUser();
+  if(!u || !isOwner(u) || !ui.salesOwnerEdit || !ui.salesReportDate) return;
+  const r = findSalesReport(ui.salesReportDate);
+  if(r){ r.lastEditedBy = u.name; r.lastEditedAt = Date.now(); }
+}
+function toggleSalesOwnerEdit(){
+  if(!isOwner(currentUser())) return;
+  flushSalesDrawerSave();
+  ui.salesOwnerEdit = !ui.salesOwnerEdit;
+  render();
+}
+function pendingSalesRequests(){
+  return DB.salesReports.filter(r=>r.request && r.request.status==='pending').sort((a,b)=>a.request.ts-b.request.ts);
+}
+function openSalesRequestModal(kind){ ui.modal = {type:'sales-request', kind}; render(); }
+function renderSalesRequestModal(){
+  const enc = ui.modal.kind==='encode';
+  return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal-sheet">
+      <p class="modal-title">${enc?'Ask permission to encode this day?':'Ask permission to edit?'}</p>
+      <p style="font-size:13px;color:var(--text-muted);margin:-6px 0 12px;">${enc?'This day is already closed. The report stays locked until the management approves.':'The report stays locked until the management approves.'}</p>
+      <div class="field"><label>${enc?'Reason (required)':'Reason for editing (required)'}</label><textarea id="sr-reason" rows="3" maxlength="200" placeholder="${enc?'e.g. Forgot to encode':'e.g. Online sales typed wrong'}" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--border);border-radius:10px;font-size:14px;font-family:inherit;"></textarea></div>
+      <div class="modal-row-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" onclick="submitSalesRequest()">Send request</button>
+      </div>
+    </div>
+  </div>`;
+}
+function submitSalesRequest(){
+  const reason = (document.getElementById('sr-reason').value||'').trim();
+  if(!reason){ showToast('Please type the reason'); return; }
+  const kind = ui.modal.kind;
+  const date = ui.salesReportDate;
+  const u = currentUser();
+  const r = ensureSalesReport(date);
+  r.request = {id:uid('rq'), kind, by:u.name, byId:u.id, ts:Date.now(), reason, status:'pending'};
+  persist(['salesReports']);
+  logActivity(`asked permission to ${kind==='encode'?'encode':'edit'} the sales report for ${date}: ${reason}`);
+  closeModal();
+  showToast('Request sent to management');
+}
+function approveSalesRequest(date){
+  if(!isOwner(currentUser())) return;
+  const r = findSalesReport(date); if(!r || !r.request) return;
+  const u = currentUser();
+  r.request.status = 'approved'; r.request.decidedBy = u.name; r.request.decidedTs = Date.now();
+  r.reportLocked = false; r.morningCashLocked = false;
+  persist(['salesReports']);
+  logActivity(`approved ${r.request.by}'s request to ${r.request.kind==='encode'?'encode':'edit'} the sales report for ${date}`);
+  showToast('Approved');
+  render();
+}
+function denySalesRequest(date){
+  if(!isOwner(currentUser())) return;
+  openPromptModal('Note for the staff (optional)', '', (val)=>{
+    const r = findSalesReport(date); if(!r || !r.request) return;
+    const u = currentUser();
+    r.request.status = 'denied'; r.request.decidedBy = u.name; r.request.decidedTs = Date.now(); r.request.note = String(val||'').trim();
+    persist(['salesReports']);
+    logActivity(`declined ${r.request.by}'s request for the sales report for ${date}`);
+    showToast('Declined');
+  });
+}
+function renderSalesRequestsCard(){
+  const list = pendingSalesRequests();
+  if(!list.length) return '';
+  const rows = list.map(r=>{
+    const q = r.request;
+    const dl = new Date(r.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'});
+    return `<div style="padding:8px 0;border-top:1px solid var(--border);">
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:600;"><span>${q.kind==='encode'?'Encode':'Edit'} · ${dl}</span><span style="font-size:11px;font-weight:500;color:var(--text-muted);">${escHtml(q.by)} · ${new Date(q.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</span></div>
+      <p style="font-size:12px;color:var(--text-muted);margin:3px 0 6px;">Reason: "${escHtml(q.reason)}"</p>
+      <div style="display:flex;gap:8px;"><button class="btn" style="padding:8px;flex:1;" onclick="approveSalesRequest('${r.date}')">Approve</button><button class="btn btn-secondary" style="padding:8px;flex:1;" onclick="denySalesRequest('${r.date}')">Deny</button></div>
+    </div>`;
+  }).join('');
+  return `<div class="card" style="border-color:#E0A526;background:#FFF8E6;margin-bottom:12px;"><p style="margin:0 0 2px;font-size:12px;font-weight:700;color:#8a5d00;">🔔 REQUESTS WAITING FOR YOU (${list.length})</p>${rows}</div>`;
 }
 function isMorningCashEditable(date){
   const u = currentUser();
@@ -4611,7 +4702,8 @@ function isMorningCashEditable(date){
 
 function openSalesReportScreen(){
   ui.screen = 'sales-report';
-  ui.salesReportDate = dateStr(new Date());
+  ui.salesOwnerEdit = false;
+  ui.salesReportDate = currentSalesDate();
   render();
 }
 function backToSalesReport(){ flushSalesDrawerSave(); ui.screen='sales-report'; render(); }
@@ -4619,6 +4711,8 @@ function shiftSalesReportDate(delta){
   const today = dateStr(new Date());
   const next = addDays(ui.salesReportDate, delta);
   if(next > today) return;
+  flushSalesDrawerSave();
+  ui.salesOwnerEdit = false;
   ui.salesReportDate = next;
   render();
 }
@@ -4638,8 +4732,26 @@ function renderSalesReport(){
       <p style="font-size:13px;font-weight:600;margin:0;">${dateLabel}${date===today?' (Today)':''}</p>
       <button class="btn btn-secondary" style="width:auto;padding:8px 12px;${date>=today?'opacity:0.4;pointer-events:none;':''}" onclick="shiftSalesReportDate(1)">Next ›</button>
     </div>`;
+  const owner = isOwner(u);
+  const req = existing && existing.request ? existing.request : null;
+  const headerRight = owner
+    ? `<button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="toggleSalesOwnerEdit()">${ui.salesOwnerEdit?'Done':'Edit'}</button>`
+    : (existing && existing.reportLocked
+        ? (req && req.status==='pending' ? `<span style="font-size:12px;color:var(--text-muted);">Waiting…</span>` : `<button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="openSalesRequestModal('edit')">Edit</button>`)
+        : '');
+  const noteStyle = 'font-size:12px;border-radius:10px;padding:9px 10px;margin-bottom:10px;font-weight:600;';
+  let staffBanner = '';
+  if(!owner){
+    if(req && req.status==='pending') staffBanner = `<div style="${noteStyle}background:#FFF1D6;color:#8a5d00;">⏳ Waiting for management to approve your request</div>`;
+    else if(editable && req && req.status==='approved') staffBanner = `<div style="${noteStyle}background:#E3F1E7;color:#2F8F4E;">✅ Management approved. You can edit now, then submit again.</div>`;
+    else if(req && req.status==='denied') staffBanner = `<div style="${noteStyle}background:#FBE5E2;color:#C0392B;">Declined${req.note?': '+escHtml(req.note):''}</div>`;
+    if(!editable && !(existing && existing.reportLocked) && !(req && req.status==='pending')){
+      staffBanner += `<div class="card" style="background:#FBE5E2;"><p style="margin:0;font-size:13px;font-weight:700;color:#C0392B;">Sales for this day closed at 1:30 AM</p><p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">Ask management for permission to encode it.</p></div><button class="btn" style="margin-bottom:12px;" onclick="openSalesRequestModal('encode')">Ask permission to encode this day</button>`;
+    }
+  }
+  const ownerNote = owner ? `<p style="font-size:10px;color:var(--text-muted);margin:0 0 10px;">Only you (owner) can encode or edit any day. Changes are saved with your name.</p>` : '';
   const autoTrimOn = DB.settings.autoTrimSalesReports !== false;
-  const ownerActions = isOwner(u) ? `
+  const ownerActions = isOwner(u) ? `${renderSalesRequestsCard()}
     <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="openSalesDownloadModal()">⬇ Download report</button>
       ${existing ? `<button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;color:var(--urgent);" onclick="deleteSalesReport()">🗑 Delete report</button>` : ''}
@@ -4651,10 +4763,12 @@ function renderSalesReport(){
 
   if(!r){
     return `
-    <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div></header>
+    <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div>${headerRight}</header>
     <div class="screen" style="padding-top:0;">
       ${dateNav}
+      ${ownerNote}
       ${ownerActions}
+      ${staffBanner}
       <div class="empty-note">No sales report was submitted for this date.</div>
       ${isOwner(u) ? renderLoyCard(null, date) : ''}
     </div>`;
@@ -4676,37 +4790,37 @@ function renderSalesReport(){
       <div><p style="font-size:13px;font-weight:600;margin:0;">📱 Online Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${r.online.length?r.online.length+' type'+(r.online.length===1?'':'s')+' with sales':'Tap to enter by type'}</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(onlineSalesTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
     </div>
-    <div class="team-row" ${editable?'onclick="openTallyModal()"':''}>
-      <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash sales (your tally)</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Total cash sales from receipts or tally</p></div>
-      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${r.tallyCash!=null?peso(r.tallyCash):'Not entered'}</span>${editable?'<span style="color:var(--text-muted);">›</span>':''}</div>
+    <div class="team-row">
+      <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Closing cash drawer − opening cash funds + daily expenses</p></div>
+      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashSales)}</span></div>
     </div>
     <div class="team-row" onclick="openMorningCashCountScreen(true)">
       <div><p style="font-size:13px;font-weight:600;margin:0;">🌅 Opening Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Starting cash in drawer</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(r.cashFunds)}</span><span style="color:var(--text-muted);">›</span></div>
     </div>`;
 
-  const submitReportBtn = editable ? `<button class="btn" style="margin-top:14px;background:#2F8F4E;" onclick="submitSalesReport()">✅ Submit Daily Sales Report</button>` : '';
+  const submitReportBtn = (editable && !owner) ? `<button class="btn" style="margin-top:14px;background:#2F8F4E;" onclick="submitSalesReport()">✅ Submit Daily Sales Report</button>` : '';
   const lockedBanner = r.reportLocked ? `
     <div class="card" style="background:var(--accent-light);margin-top:14px;">
-      <p style="margin:0;font-size:12px;font-weight:600;color:var(--accent);">✅ SUBMITTED — LOCKED</p>
-      <p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">${r.reportLockedBy?`Submitted by ${r.reportLockedBy} at ${new Date(r.reportLockedAt).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}. `:''}This report can no longer be edited.</p>
-      ${isOwner(u) ? `<button class="link-btn" style="margin-top:8px;font-size:12px;" onclick="openUnlockReportModal()">Unlock for correction</button>` : ''}
+      <p style="margin:0;font-size:12px;font-weight:600;color:var(--accent);">✅ SUBMITTED</p>
+      <p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">${r.reportLockedBy?`Submitted by ${r.reportLockedBy} at ${new Date(r.reportLockedAt).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}. `:''}${owner ? 'Staff need your approval to edit it.' : 'To make changes, tap Edit and ask management for permission.'}</p>${r.lastEditedBy ? `<p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">Last edited by ${escHtml(r.lastEditedBy)}</p>` : ''}
     </div>` : '';
 
   return `
-  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div></header>
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div>${headerRight}</header>
   <div class="screen" style="padding-top:0;">
     ${dateNav}
+    ${ownerNote}
     ${ownerActions}
+    ${staffBanner}
     <div class="card" style="background:var(--accent-light);margin-bottom:14px;">
       <p style="margin:0 0 4px;font-size:12px;color:var(--accent);font-weight:600;">TOTAL SALES</p>
       <p style="margin:0;font-size:24px;font-weight:700;color:var(--accent);">${peso(totalSales)}</p>
       <p style="margin:6px 0 0;font-size:11px;color:var(--text-muted);">Cash sales ${peso(cashSales)} + Online ${peso(onlineSalesTotal(r))}</p>
     </div>
     <div class="card" style="padding:6px 16px;">${rows}</div>
-    ${isOwner(u) ? renderCashCheckCard(r) : ''}
     ${isOwner(u) ? renderLoyCard(r, date) : ''}
-    ${!editable && !r.reportLocked ? `<p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:14px;">${date===today?'View only.':'Past reports are view only.'}</p>` : ''}
+    ${!editable && !r.reportLocked && owner ? `<p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:14px;">Tap Edit to change this report.</p>` : ''}
     ${submitReportBtn}
     ${lockedBanner}
   </div>`;
@@ -4792,20 +4906,21 @@ function renderLoyCard(r, date){
   const names = {}; Object.keys(online).forEach(t=>names[t.toLowerCase()]=t); Object.keys(staffOnline).forEach(k=>{ if(!names[k]) names[k] = (r.online.find(e=>e.type.toLowerCase()===k)||{}).type||k; });
   const pill = (diff)=> Math.abs(diff)<0.5 ? `<span class="badge badge-ok" style="background:var(--ok-bg,#E3F1E7);color:var(--ok,#2F8F4E);">✓</span>` : `<span class="badge" style="background:var(--urgent-bg);color:var(--urgent);">${diff>0?'+':'−'}${peso(Math.abs(diff))}</span>`;
   const line = (label, lv, st)=>`<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;padding:6px 0;border-bottom:1px solid var(--border);gap:6px;"><span>${escHtml(label)}</span><span style="text-align:right;"><b>${peso(lv)}</b> <span style="color:var(--text-muted);">vs ${st==null?'not entered':peso(st)}</span> ${st==null?'':pill(st-lv)}</span></div>`;
-  let rowsHtml = line('Cash sales', cash, r && r.tallyCash!=null ? r.tallyCash : null);
-  let diffTotal = (r && r.tallyCash!=null) ? (r.tallyCash-cash) : 0;
+  const appCash = r ? cashSalesOf(r) : null;
+  let rowsHtml = line('Cash Sales', cash, appCash);
+  let diffTotal = r ? (appCash-cash) : 0;
   Object.keys(names).sort().forEach(k=>{
     const lv = online[names[k]]||0, st = staffOnline[k]||0;
     rowsHtml += line(names[k], lv, st); diffTotal += (st-lv);
   });
   const loyTotalOnline = Object.values(online).reduce((a,b)=>a+b,0);
   const staffTotalOnline = Object.values(staffOnline).reduce((a,b)=>a+b,0);
-  const bad = Math.abs(diffTotal)>=0.5 || (r && r.tallyCash==null);
+  const bad = Math.abs(diffTotal)>=0.5;
   const near = (d.near||[]);
   const nearHtml = near.length ? `<p style="margin:10px 0 4px;font-size:11px;font-weight:600;color:var(--text-muted);">⚠️ RECEIPTS NEAR THE CUTOFF (check POS clock)</p>${near.map(n=>`<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);padding:2px 0;"><span>${loyTime(n.time)} · #${escHtml(String(n.number))} ${n.inside?'':'(outside window)'}</span><span>${peso(n.total)} · ${escHtml(n.pay)}</span></div>`).join('')}` : '';
   return `<div class="card" style="margin-top:12px;${bad?'border-color:var(--urgent);background:var(--urgent-bg);':''}">
     ${head}
-    <p style="margin:0 0 4px;font-size:15px;font-weight:700;color:${bad?'var(--urgent)':'var(--accent)'};">${bad?(Math.abs(diffTotal)>=0.5?'Not tally · '+(diffTotal>0?'staff over ':'staff short ')+peso(Math.abs(diffTotal)):'Cash tally not entered yet'):'Everything tally ✓'}</p>
+    <p style="margin:0 0 4px;font-size:15px;font-weight:700;color:${bad?'var(--urgent)':'var(--accent)'};">${bad?('Not tally · '+(diffTotal>0?'staff over ':'staff short ')+peso(Math.abs(diffTotal))):'Everything tally ✓'}</p>
     <p style="margin:0 0 8px;font-size:11px;color:var(--text-muted);">Loyverse vs staff entry · ${d.count||0} receipts · ${winLine}</p>
     ${rowsHtml}
     <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;padding-top:8px;"><span>Loyverse total (cash + online)</span><span>${peso(cash+loyTotalOnline)}</span></div>
@@ -4962,7 +5077,7 @@ function submitSalesReport(){
   flushSalesDrawerSave();
   const date = ui.salesReportDate;
   const r = ensureSalesReport(date);
-  openConfirmModal('Are you sure this is correct and true? Once submitted, you won\'t be able to edit this report.', ()=>{
+  openConfirmModal('Are you sure this is correct and true? Once submitted, you will need management\'s approval to edit it.', ()=>{
     const u = currentUser();
     r.reportLocked = true;
     r.morningCashLocked = true;

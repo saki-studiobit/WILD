@@ -4183,8 +4183,8 @@ function renderOilStartModal(){
     <div class="modal-sheet">
       <p class="modal-title">${hasExisting ? 'Start new oil batch' : 'Set up cooking oil tracking'}</p>
       ${hasExisting ? `<p class="mgr-note">This replaces the old oil. Use this when it's gotten too dark and you're pouring in a fresh batch.</p>` : ''}
-      <div class="field"><label>New oil poured in, from the reserve (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 938" /></div>
-      <div class="field"><label>Clean oil kept from before, if any (grams)</label><input id="oil-kept" type="number" step="1" placeholder="e.g. 870 (leave blank if none)" /></div>
+      <div class="field"><label>New oil poured in, from the new container (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 938" /></div>
+      <div class="field"><label>Clean oil from the previous container (grams)</label><input id="oil-kept" type="number" step="1" placeholder="e.g. 870 (leave blank if none)" /></div>
       <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">The new oil is taken out of your reserve stock. The kept oil is not, because it is already outside the reserve. The total in the fryer is both added together.</p>
       <div class="field"><label>Date &amp; time</label><input id="oil-when" type="datetime-local" value="${nowForDateTimeInput()}" /></div>
       <div class="modal-row-actions">

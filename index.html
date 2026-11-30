@@ -3294,6 +3294,7 @@ function renderHome(){
     return `
     <header class="topbar"><div><p class="greet">Hi, ${u.name.split(' ')[0]}</p><p class="greet-sub">Inventory at a glance</p></div></header>
     <div class="screen" style="padding-top:0;">
+      ${weatherHomeHtml()}
       ${eightySixCard}
       ${noShowCard}
       <button class="btn" style="margin-bottom:10px;background:#2F8F4E;" onclick="openSalesReportScreen()">📊 View Daily Sales Report${pendingSalesRequests().length?` <span style="background:#C0392B;color:#fff;border-radius:99px;padding:2px 8px;font-size:11px;margin-left:6px;">${pendingSalesRequests().length}</span>`:''}</button>
@@ -3319,6 +3320,7 @@ function renderHome(){
   return `
   <header class="topbar"><div><p class="greet">Hi, ${u.name.split(' ')[0]}</p><p class="greet-sub">Inventory at a glance</p></div></header>
   <div class="screen" style="padding-top:0;">
+    ${weatherHomeHtml()}
     ${eightySixCard}
     ${attendCard}
     ${myScheduleBtn}
@@ -5111,6 +5113,97 @@ function shiftSalesReportDate(delta){
   render();
 }
 
+
+/* ---------- weather (Open-Meteo, free, no key) ---------- */
+const WX_LOC = {name:'Poblacion, Makati', lat:14.5645, lon:121.0305};
+const wxMem = {};      // date -> weather object (in memory)
+const wxBusy = {};     // date -> true while fetching
+function wxLabel(code, mm){
+  if(mm>=1) return code>=95 ? {i:'⛈', t:'Thunderstorm'} : {i:'🌧', t:'Rainy'};
+  if(code>=95) return {i:'⛈', t:'Thunderstorm'};
+  if(code>=80 || (code>=61 && code<=67)) return {i:'🌦', t:'Light rain'};
+  if(code>=51 && code<=57) return {i:'🌦', t:'Drizzle'};
+  if(code===45 || code===48) return {i:'🌫', t:'Foggy'};
+  if(code===3) return {i:'☁️', t:'Cloudy'};
+  if(code===1 || code===2) return {i:'⛅', t:'Partly cloudy'};
+  return {i:'☀️', t:'Clear'};
+}
+function wxHour(h){ const x = h%24; return (x%12===0?12:x%12)+(x<12?'AM':'PM'); }
+function wxRainRange(hours){
+  if(!hours || !hours.length) return '';
+  const hs = hours.slice().sort((a,b)=>a-b);
+  const parts = []; let a = hs[0], b = hs[0];
+  for(let i=1;i<hs.length;i++){ if(hs[i]===b+1) b = hs[i]; else { parts.push([a,b]); a = b = hs[i]; } }
+  parts.push([a,b]);
+  return parts.slice(0,2).map(([x,y])=>wxHour(x)+'–'+wxHour(y+1)).join(', ');
+}
+function wxLine(w){
+  if(!w) return '';
+  const l = wxLabel(w.c, w.mm);
+  const rain = w.mm>=0.5 ? ` · ${Math.round(w.mm*10)/10} mm${w.rh&&w.rh.length?' · rain around '+wxRainRange(w.rh):''}` : ' · No rain';
+  return `${l.i} ${l.t}${rain} · ${Math.round(w.lo)}–${Math.round(w.hi)}°C`;
+}
+async function wxFetchDay(date){
+  const today = dateStr(new Date());
+  const old = (new Date(today) - new Date(date)) / 86400000 > 80;
+  const base = old ? 'https://archive-api.open-meteo.com/v1/archive' : 'https://api.open-meteo.com/v1/forecast';
+  const url = `${base}?latitude=${WX_LOC.lat}&longitude=${WX_LOC.lon}&start_date=${date}&end_date=${date}&daily=weather_code,temperature_2m_max,temperature_2m_min&hourly=precipitation&timezone=Asia%2FManila`;
+  const res = await fetch(url);
+  if(!res.ok) throw new Error('wx '+res.status);
+  const j = await res.json();
+  const dly = j.daily || {};
+  if(!dly.time || !dly.time.length) throw new Error('no data');
+  const hrs = (j.hourly && j.hourly.precipitation) || [];
+  let mm = 0; const rh = [];
+  for(let h=9; h<24 && h<hrs.length; h++){ const v = hrs[h]||0; mm += v; if(v>=0.2) rh.push(h); }
+  return {c:dly.weather_code[0]||0, hi:dly.temperature_2m_max[0], lo:dly.temperature_2m_min[0], mm:Math.round(mm*10)/10, rh};
+}
+function wxEnsure(date){
+  const today = dateStr(new Date());
+  if(date>today) return null;
+  const r = findSalesReport(date);
+  if(r && r.weather && date<today) return r.weather;
+  if(wxMem[date] && date<today) return wxMem[date];
+  if(wxMem[date] && wxMem[date].at && Date.now()-wxMem[date].at < 30*60000) return wxMem[date];
+  if(!wxBusy[date]){
+    wxBusy[date] = true;
+    wxFetchDay(date).then(w=>{
+      w.at = Date.now(); wxMem[date] = w;
+      if(date<today && isMgr(currentUser())){
+        const rep = findSalesReport(date);
+        if(rep && !rep.weather){ rep.weather = {c:w.c, hi:Math.round(w.hi*10)/10, lo:Math.round(w.lo*10)/10, mm:w.mm, rh:w.rh}; persist(['salesReports']); }
+      }
+    }).catch(()=>{ wxMem[date] = wxMem[date] || null; }).finally(()=>{
+      wxBusy[date] = false;
+      if(ui.screen==='sales-report' && ui.salesReportDate===date && !ui.modal) render();
+    });
+  }
+  return wxMem[date] || null;
+}
+function weatherLineHtml(date){
+  const r = findSalesReport(date);
+  const w = (r && r.weather) || wxEnsure(date);
+  if(!w) return '';
+  return `<p style="font-size:12px;color:var(--text-muted);margin:-2px 0 10px;text-align:center;">${wxLine(w)}</p>`;
+}
+/* Home forecast */
+let wxHome = null, wxHomeBusy = false;
+function wxLoadHome(){
+  try{ const c = JSON.parse(localStorage.getItem('wild_wx_home')||'null'); if(c && Date.now()-c.at < 45*60000 && c.d===dateStr(new Date())){ wxHome = c; return; } }catch(e){}
+  if(wxHomeBusy) return; wxHomeBusy = true;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${WX_LOC.lat}&longitude=${WX_LOC.lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max&timezone=Asia%2FManila&forecast_days=2`;
+  fetch(url).then(r=>r.json()).then(j=>{
+    const d = j.daily; if(!d || !d.time) return;
+    wxHome = {at:Date.now(), d:dateStr(new Date()), days:d.time.map((t,i)=>({date:t, c:d.weather_code[i], hi:d.temperature_2m_max[i], lo:d.temperature_2m_min[i], mm:d.precipitation_sum[i], pop:d.precipitation_probability_max[i]}))};
+    try{ localStorage.setItem('wild_wx_home', JSON.stringify(wxHome)); }catch(e){}
+  }).catch(()=>{}).finally(()=>{ wxHomeBusy = false; if(wxHome && ui.screen==='main' && ui.tab==='home' && !ui.modal) render(); });
+}
+function weatherHomeHtml(){
+  if(!wxHome) { wxLoadHome(); return ''; }
+  if(wxHome.d!==dateStr(new Date())){ wxHome = null; wxLoadHome(); return ''; }
+  const cell = (label, x)=>{ const l = wxLabel(x.c, x.mm); return `<div style="flex:1;min-width:0;display:flex;align-items:baseline;gap:5px;white-space:nowrap;"><span style="font-size:9px;color:var(--text-muted);font-weight:700;">${label}</span><span style="font-size:11px;font-weight:600;">${l.i} ${Math.round(x.lo)}–${Math.round(x.hi)}°</span><span style="font-size:10px;color:var(--text-muted);">${x.pop!=null?x.pop+'%':''}</span></div>`; };
+  return `<div class="card" style="display:flex;gap:10px;padding:5px 12px;margin-bottom:8px;border-radius:10px;">${cell('TODAY', wxHome.days[0])}${wxHome.days[1]?cell('TMRW', wxHome.days[1]):''}</div>`;
+}
 function renderSalesReport(){
   const u = currentUser();
   const date = ui.salesReportDate || dateStr(new Date());
@@ -5160,6 +5253,7 @@ function renderSalesReport(){
     <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div>${headerRight}</header>
     <div class="screen" style="padding-top:0;">
       ${dateNav}
+      ${weatherLineHtml(date)}
       ${ownerNote}
       ${ownerActions}
       ${staffBanner}
@@ -5204,6 +5298,7 @@ function renderSalesReport(){
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Daily Sales Report</p></div>${headerRight}</header>
   <div class="screen" style="padding-top:0;">
     ${dateNav}
+    ${weatherLineHtml(date)}
     ${ownerNote}
     ${ownerActions}
     ${staffBanner}
@@ -5450,11 +5545,11 @@ function downloadSalesReportRangeCSV(){
     const cashSales = cashSalesOf(r);
     const total = cashSales + onlineSalesTotal(r);
     const cc = cashCheckOf(r);
-    rows.push([r.date, r.cashFunds||0, cashDrawerTotal(r), expensesTotal(r), onlineSalesTotal(r), cashSales, total, r.tallyCash!=null?r.tallyCash:'', cc?cc.expected:'', cc?cc.diff:'']);
+    rows.push([r.date, r.cashFunds||0, cashDrawerTotal(r), expensesTotal(r), onlineSalesTotal(r), cashSales, total, r.tallyCash!=null?r.tallyCash:'', cc?cc.expected:'', cc?cc.diff:'', r.weather?wxLabel(r.weather.c,r.weather.mm).t:'', r.weather?r.weather.mm:'']);
     gCashFunds += r.cashFunds||0; gDrawer += cashDrawerTotal(r); gExpenses += expensesTotal(r); gOnline += onlineSalesTotal(r); gCashSales += cashSales; gTotal += total;
   });
-  rows.push(['TOTAL', gCashFunds, gDrawer, gExpenses, gOnline, gCashSales, gTotal, '', '', '']);
-  downloadCSV(`sales-report-${from}_to_${to}.csv`, ['Date','Cash Funds','Cash Drawer Total','Expenses Total','Online Sales Total','Cash Sales','Total Sales','Cash sales tally','Expected in drawer','Difference (counted - expected)'], rows);
+  rows.push(['TOTAL', gCashFunds, gDrawer, gExpenses, gOnline, gCashSales, gTotal, '', '', '', '', '']);
+  downloadCSV(`sales-report-${from}_to_${to}.csv`, ['Date','Cash Funds','Cash Drawer Total','Expenses Total','Online Sales Total','Cash Sales','Total Sales','Cash sales tally','Expected in drawer','Difference (counted - expected)','Weather','Rain (mm, 9AM-midnight)'], rows);
   closeModal();
 }
 

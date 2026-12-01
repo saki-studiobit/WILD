@@ -894,8 +894,8 @@ function openItemEditModal(itemId){
   const subId = item ? item.subId : (loc && loc.subs[0] ? loc.subs[0].id : null);
   ui.modal = {
     type:'item-form', itemId,
-    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
-                : {name:'', brand:'', supplier:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
+    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', deliveryUnit:item.deliveryUnit||'', deliveryFactor:item.deliveryFactor||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
+                : {name:'', brand:'', supplier:'', deliveryUnit:'', deliveryFactor:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
     selectedCat: catId, selectedSub: subId
   };
   render();
@@ -1083,6 +1083,7 @@ function commitItemQty(itemId){
   showToast('Count updated');
 }
 
+function dlvFields(d){ const f = parseFloat(d.deliveryFactor), u = String(d.deliveryUnit||'').trim().slice(0,20); return (u && f>0) ? {deliveryUnit:u, deliveryFactor:f} : {deliveryUnit:'', deliveryFactor:0}; }
 function syncItemDraftFromDOM(){
   if(!ui.modal || ui.modal.type!=='item-form') return;
   const g = id => document.getElementById(id);
@@ -1093,6 +1094,8 @@ function syncItemDraftFromDOM(){
   if(g('it-supplier-phone')) d.supplierPhone = g('it-supplier-phone').value;
   if(g('it-supplier-note')) d.supplierNote = g('it-supplier-note').value;
   if(g('it-unit')) d.unit = g('it-unit').value;
+  if(g('it-dunit')) d.deliveryUnit = g('it-dunit').value;
+  if(g('it-dfactor')) d.deliveryFactor = g('it-dfactor').value;
   if(g('it-qty')) d.qty = parseFloat(g('it-qty').value)||0;
   if(g('it-low')) d.low = parseFloat(g('it-low').value)||0;
   if(g('it-urgent')) d.urgent = parseFloat(g('it-urgent').value)||0;
@@ -1160,12 +1163,12 @@ function saveNewOrEditedItem(){
   const u = currentUser();
   if(ui.modal.itemId){
     const item = DB.items.find(i=>i.id===ui.modal.itemId);
-    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
+    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
     if(isMgr(u)){ item.low = d.low; item.urgent = d.urgent; item.pinned = d.pinned; item.freshProduce = d.freshProduce; item.trackOpened = d.trackOpened; }
     item.updatedBy = u.name; item.updatedAt = Date.now();
     logActivity(`edited item ${name}`);
   } else {
-    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
+    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
     logActivity(`added new item ${name}`);
   }
   persist(['items']);
@@ -4418,6 +4421,9 @@ function renderItemFormModal(){
         <div class="field" style="flex:1;"><label>Starting count</label><input id="it-qty" type="number" step="0.1" value="${d.qty}" /></div>
         <div class="field" style="flex:1;"><label>Counted in</label><input id="it-unit" value="${d.unit}" placeholder="kg, pcs, L" /></div>
       </div>
+      ${isMgr(u) ? `<div class="field"><label>Delivered as (optional)</label>
+        <div style="display:flex;gap:6px;align-items:center;font-size:13px;"><span>1</span><input id="it-dunit" value="${escHtml(d.deliveryUnit||'')}" placeholder="bottle" maxlength="20" style="flex:1;min-width:0;" /><span>=</span><input id="it-dfactor" type="number" min="0" step="any" value="${d.deliveryFactor||''}" placeholder="1000" style="width:84px;" /><span>${escHtml(d.unit||'')}</span></div>
+        <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">For a delivery counted differently from your stock. Example: counted in ml, delivered in bottles, 1 bottle = 1000 ml. Staff type bottles and the app adds the ml.</p></div>` : ''}
       ${isMgr(u) ? `
       <div style="display:flex;gap:8px;">
         <div class="field" style="flex:1;"><label>Low stock reminder</label><input id="it-low" type="number" step="0.1" value="${d.low}" /></div>
@@ -6567,7 +6573,8 @@ function toggleAutoTrimDeliveries(){
 }
 function recvGroupKey(i){ return i.name.trim().toLowerCase()+'|'+i.unit; }
 function recvRowFromItems(items){
-  return {name:items[0].name, unit:items[0].unit, itemIds:items.map(i=>i.id), storeId:items[0].id, qty:''};
+  const cv = items.find(i=>i.deliveryFactor>0 && i.deliveryUnit);
+  return {name:items[0].name, unit:items[0].unit, itemIds:items.map(i=>i.id), storeId:items[0].id, qty:'', dunit:cv?cv.deliveryUnit:'', factor:cv?cv.deliveryFactor:1};
 }
 function buildRecvRows(supplier){
   const key = supplierKey(supplier);
@@ -6594,6 +6601,7 @@ function syncRecvDraft(){
   if(g('rv-exptype')) d.expenseType = g('rv-exptype').value;
   if(g('rv-from')){ d.paidFrom = g('rv-from').value; d.paidOther = g('rv-otheramt') ? g('rv-otheramt').value : ''; d.otherSource = g('rv-src') ? g('rv-src').value : ''; }
   d.rows.forEach((r,i)=>{
+    if(r.empty) return;
     if(g('rv-qty-'+i)) r.qty = g('rv-qty-'+i).value;
     if(g('rv-store-'+i)) r.storeId = g('rv-store-'+i).value;
   });
@@ -6603,15 +6611,32 @@ function onRecvSupplier(v){
   const d = ui.recvDraft;
   d.supplier = v;
   ui.recvAllItems = false;
-  d.rows = (v && v!=='__other__') ? buildRecvRows(v) : [];
+  d.rows = (v ? [{empty:true}] : []);
   render();
 }
-function onRecvAdd(key){
-  if(!key) return;
+function onRecvAdd(key){ rvPickLine(ui.recvLine, key); }
+function rvPickLine(i, key){
+  if(key==null || key==='') return;
   syncRecvDraft();
-  const items = DB.items.filter(i=>recvGroupKey(i)===key);
-  if(items.length) ui.recvDraft.rows.push(recvRowFromItems(items));
+  const items = DB.items.filter(x=>recvGroupKey(x)===key);
+  if(!items.length || !ui.recvDraft.rows[i]) return;
+  ui.recvDraft.rows[i] = recvRowFromItems(items);
   render();
+  setTimeout(()=>{ const el = document.getElementById('rv-qty-'+i); if(el){ el.focus(); el.scrollIntoView({block:'center'}); } }, 50);
+}
+function rvAddLine(){
+  syncRecvDraft();
+  const rows = ui.recvDraft.rows;
+  if(rows.length && rows[rows.length-1].empty){ showToast('Pick an item on the empty line first'); return; }
+  rows.push({empty:true});
+  render();
+  setTimeout(()=>{ const last = rows.length-1; const el = document.getElementById('ta-line'+last); if(el){ el.focus(); el.scrollIntoView({block:'center'}); } }, 50);
+}
+function rvConv(i){
+  const r = ui.recvDraft && ui.recvDraft.rows[i]; if(!r || !(r.factor>0) || !r.dunit) return;
+  const v = parseFloat((document.getElementById('rv-qty-'+i)||{}).value);
+  const el = document.getElementById('rv-conv-'+i);
+  if(el) el.textContent = v>0 ? '= ' + (Math.round(v*r.factor*100)/100).toLocaleString() + ' ' + r.unit : '';
 }
 function itemPlaceLabel(item){
   const loc = DB.locations.find(l=>l.id===item.locId);
@@ -6683,6 +6708,12 @@ function taPick(id, i){
   reg.pick(reg.items[i].v);
 }
 document.addEventListener('click', e=>{ if(!e.target.closest('.ta')) document.querySelectorAll('.ta-list').forEach(l=>l.style.display='none'); });
+function lineQtyText(l){ return l.recvUnit ? escHtml(l.recvQty+' '+l.recvUnit)+' (+'+l.qty+' '+escHtml(l.unit)+')' : '+'+l.qty+' '+escHtml(l.unit); }
+function taHtmlLine(i, items){
+  const id = 'line'+i;
+  taReg[id] = {items, pick:(v)=>rvPickLine(i, v)};
+  return `<div class="ta" style="position:relative;"><input id="ta-${id}" placeholder="Type to search items…" autocomplete="off" oninput="taFilter('${id}')" onfocus="taFilter('${id}')" style="width:100%;" /><div id="ta-list-${id}" class="ta-list" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin-top:4px;"></div></div>`;
+}
 function rvFilterRows(inp){
   const q = inp.value.trim().toLowerCase();
   let shown = 0;
@@ -6690,6 +6721,8 @@ function rvFilterRows(inp){
   const n = document.getElementById('rv-nomatch'); if(n) n.style.display = (q && !shown) ? 'block' : 'none';
 }
 function rvShowAllItems(){ syncRecvDraft(); ui.recvAllItems = true; render(); }
+function rvHideAllItems(){ syncRecvDraft(); ui.recvAllItems = false; render(); }
+function rvRemoveRow(i){ syncRecvDraft(); ui.recvDraft.rows.splice(i,1); if(!ui.recvDraft.rows.length) ui.recvDraft.rows.push({empty:true}); render(); }
 function syncDeliveryExpense(d){
   // returns 'ok' | 'none' | 'locked' | 'missing'
   const date = d.date;
@@ -6720,7 +6753,7 @@ function renderTodayDeliveriesBlock(){
   const list = DB.deliveries.filter(d=>d.date===today).sort((a,b)=>b.ts-a.ts);
   const rows = list.length ? list.map(d=>{
     const t = new Date(d.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
-    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} +${l.qty} ${escHtml(l.unit)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
+    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} ${lineQtyText(l)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
     return `<div style="padding:10px 0;border-top:1px solid var(--border);">
       <p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p>
       <p style="font-size:11px;color:var(--text-muted);margin:2px 0 4px;">${t} · received by ${escHtml(d.by)}</p>
@@ -6740,7 +6773,11 @@ function renderReceiveDelivery(){
   const supplierField = d.supplier
     ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);"><span style="font-size:14px;font-weight:600;">${escHtml(supplierLabel)}</span><button type="button" class="link-btn" onclick="onRecvSupplier('')">Change</button></div>`
     : taHtml('supplier', [...names.map(n=>({v:n, l:n, s:DB.items.filter(i=>supplierKey(i.supplier)===supplierKey(n)).length+' items'})), {v:'__other__', l:'Other / not listed', s:'Supplier not in the list'}], onRecvSupplier, 'Type to search supplier…');
-  const rowsHtml = d.rows.map((r,i)=>{
+  const rowsFn = ()=>d.rows.map((r,i)=>{
+    if(r.empty){
+      const lst = allMode ? extraItems : supItems;
+      return `<div style="padding:10px 0;border-top:1px solid var(--border);"><p style="font-size:11px;color:var(--text-muted);margin:0 0 4px;">${allMode ? (d.supplier==='__other__'?'Search any item':'Searching all items, including other suppliers') : 'Search '+escHtml(supplierLabel)+' items'}</p>${taHtmlLine(i, lst)}${d.rows.length>1?`<button type="button" class="link-btn" style="margin-top:6px;font-size:11px;color:var(--urgent);" onclick="rvRemoveRow(${i})">Remove</button>`:''}</div>`;
+    }
     const entries = r.itemIds.map(id=>DB.items.find(x=>x.id===id)).filter(Boolean);
     if(!entries.length) return '';
     const total = Math.round(entries.reduce((s,x)=>s+x.qty,0)*100)/100;
@@ -6751,16 +6788,25 @@ function renderReceiveDelivery(){
     return `<div class="rv-row" data-name="${escHtml(r.name.toLowerCase())}" style="padding:10px 0;border-top:1px solid var(--border);">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(r.name)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">Have ${total} ${escHtml(r.unit)}${ordered?' · Ordered':''}</p></div>
-        <div style="display:flex;align-items:center;gap:4px;"><input id="rv-qty-${i}" type="number" min="0" step="any" value="${escHtml(r.qty)}" placeholder="0" style="width:76px;text-align:center;border:1px solid var(--border);border-radius:10px;padding:8px 4px;background:var(--surface);" aria-label="${escHtml(r.name)} received" /><span style="font-size:12px;color:var(--text-muted);">${escHtml(r.unit)}</span></div>
+        <div style="display:flex;align-items:center;gap:4px;"><input id="rv-qty-${i}" type="number" min="0" step="any" value="${escHtml(r.qty)}" placeholder="0" oninput="rvConv(${i})" style="width:76px;text-align:center;border:1px solid var(--border);border-radius:10px;padding:8px 4px;background:var(--surface);" aria-label="${escHtml(r.name)} received" /><span style="font-size:12px;color:var(--text-muted);">${escHtml(r.dunit || r.unit)}</span></div>
       </div>
+      ${(r.factor>0 && r.dunit) ? `<p id="rv-conv-${i}" style="font-size:12px;font-weight:600;color:var(--accent);margin:4px 0 0;text-align:right;">${parseFloat(r.qty)>0 ? '= '+(Math.round(parseFloat(r.qty)*r.factor*100)/100).toLocaleString()+' '+escHtml(r.unit) : ''}</p>` : ''}
       ${storeHtml}
+      <button type="button" class="link-btn" style="margin-top:6px;font-size:11px;color:var(--urgent);" onclick="rvRemoveRow(${i})">Remove</button>
     </div>`;
   }).join('');
-  const listed = new Set(d.rows.map(r=>r.name.trim().toLowerCase()+'|'+r.unit));
+  const listed = new Set(d.rows.filter(r=>!r.empty).map(r=>r.name.trim().toLowerCase()+'|'+r.unit));
   const extraGroups = {};
   DB.items.forEach(i=>{ const k = recvGroupKey(i); if(!listed.has(k) && !extraGroups[k]) extraGroups[k] = i; });
   const extraItems = Object.keys(extraGroups).sort((a,b)=>extraGroups[a].name.localeCompare(extraGroups[b].name))
     .map(k=>({v:k, l:extraGroups[k].name+' ('+extraGroups[k].unit+')', s:extraGroups[k].supplier?('Supplier: '+extraGroups[k].supplier):''}));
+  const supKey = supplierKey(d.supplier);
+  const supGroups = {};
+  DB.items.forEach(i=>{ const k = recvGroupKey(i); if(!listed.has(k) && supplierKey(i.supplier)===supKey && !supGroups[k]) supGroups[k] = i; });
+  const supItems = Object.keys(supGroups).sort((a,b)=>supGroups[a].name.localeCompare(supGroups[b].name))
+    .map(k=>{ const have = Math.round(DB.items.filter(i=>recvGroupKey(i)===k).reduce((t,i)=>t+i.qty,0)*100)/100; return {v:k, l:supGroups[k].name+' ('+supGroups[k].unit+')', s:'Have '+have+' '+supGroups[k].unit}; });
+  const allMode = d.supplier==='__other__' || ui.recvAllItems;
+  const rowsHtml = rowsFn();
   const noSupplierHint = names.length ? '' : `<p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">No suppliers set on items yet. Choose "Other / not listed" and add items below.</p>`;
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.recvDraft=null;openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Log Delivery</p></div></header>
@@ -6768,12 +6814,11 @@ function renderReceiveDelivery(){
     <div class="field"><label>Supplier</label>${supplierField}${noSupplierHint}</div>
     ${(d.supplier) ? `
       <div class="card" style="padding:4px 16px 10px;">
-        <p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 0;">HOW MUCH ARRIVED</p>
-        <p style="font-size:11px;color:var(--text-muted);margin:2px 0 4px;">Enter the actual units you count (for example bricks), not cases or the order amount. Leave blank anything that didn't arrive.</p>
-        ${rowsHtml || '<div class="empty-note">No items are tagged with this supplier yet. Add items below.</div>'}
-        ${d.rows.length>1 ? `<div style="margin-top:8px;"><input type="search" placeholder="Search items in this list…" oninput="rvFilterRows(this)" style="width:100%;" /><p id="rv-nomatch" style="display:none;font-size:12px;color:var(--text-muted);margin:8px 0 0;">No item matches. Try the search below for items from other suppliers.</p></div>` : ''}
-        ${(d.supplier==='__other__' || ui.recvAllItems) ? `<div style="margin-top:12px;"><p style="font-size:11px;color:var(--text-muted);margin:0 0 4px;">${d.supplier==='__other__'?'Search any item':'Search all items, including other suppliers'}</p>${taHtml('additem', extraItems, onRecvAdd, 'Type to search items…')}</div>`
-          : `<div style="margin-top:10px;"><button type="button" class="link-btn" onclick="rvShowAllItems()">Item from another supplier? Search all items</button></div>`}
+        <p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 0;">ITEMS THAT ARRIVED</p>
+        <p style="font-size:11px;color:var(--text-muted);margin:2px 0 8px;">Search the item, then enter how many arrived. Tap "Add another item" for each one. Enter the actual units you count, not cases or the order amount.</p>
+        ${rowsHtml}
+        <button type="button" class="btn btn-secondary" style="margin-top:10px;" onclick="rvAddLine()">+ Add another item</button>
+        ${d.supplier!=='__other__' ? `<div style="margin-top:8px;">${ui.recvAllItems ? `<button type="button" class="link-btn" onclick="rvHideAllItems()">Back to ${escHtml(supplierLabel)} items only</button>` : `<button type="button" class="link-btn" onclick="rvShowAllItems()">Item from another supplier? Search all items</button>`}</div>` : ''}
       </div>
       <div class="field" style="margin-top:14px;"><label>Delivery receipt no. (optional)</label><input id="rv-receipt" value="${escHtml(d.receipt)}" placeholder="e.g. DR 4821" /></div>
       <div class="field"><label>Amount paid, in pesos (optional)</label><input id="rv-paid" type="number" min="0" step="any" value="${escHtml(d.paid)}" placeholder="0.00" /></div>
@@ -6791,6 +6836,7 @@ function saveDelivery(){
   const u = currentUser();
   const picked = [];
   for(const r of d.rows){
+    if(r.empty) continue;
     const raw = String(r.qty||'').trim();
     if(raw==='') continue;
     const q = parseFloat(raw);
@@ -6798,7 +6844,8 @@ function saveDelivery(){
     if(q===0) continue;
     const item = DB.items.find(x=>x.id===r.storeId);
     if(!item){ showToast(r.name + ' is no longer in inventory'); return; }
-    picked.push({item, q:Math.round(q*100)/100});
+    const fac = (r.factor>0 && r.dunit) ? r.factor : 1;
+    picked.push({item, q:Math.round(q*fac*100)/100, recvQty:Math.round(q*100)/100, recvUnit:(fac!==1||r.dunit)?r.dunit:''});
   }
   if(!picked.length){ showToast('Enter how much arrived for at least one item'); return; }
   const paidRaw = String(d.paid||'').trim();
@@ -6810,10 +6857,10 @@ function saveDelivery(){
   }
   let pay = {paidFrom:'drawer', paidOther:0, otherSource:''};
   if(paid>0){ pay = payRead('rv', paid); if(!pay) return; }
-  const lines = picked.map(({item,q})=>{
+  const lines = picked.map(({item,q,recvQty,recvUnit})=>{
     const before = item.qty;
     item.qty = Math.round((item.qty + q)*100)/100;
-    return {itemId:item.id, name:item.name, unit:item.unit, qty:q, before, after:item.qty, where:itemPlaceLabel(item)};
+    return {itemId:item.id, name:item.name, unit:item.unit, qty:q, before, after:item.qty, where:itemPlaceLabel(item), ...(recvUnit?{recvQty, recvUnit}:{})};
   });
   const supplierLabel = (!d.supplier || d.supplier==='__other__') ? 'Other supplier' : d.supplier;
   const delivery = {id:uid('dl'), ts:Date.now(), date:dateStr(new Date()), supplier:supplierLabel, receipt:String(d.receipt||'').trim().slice(0,40), by:u.name, paid, lines, expenseType:d.expenseType||'Supplies', paidFrom:pay.paidFrom, paidOther:pay.paidOther, otherSource:pay.otherSource, expenseLinked:false};
@@ -6971,7 +7018,7 @@ function deliveriesListHtml(){
   }
   const cards = list.map(d=>{
     const when = new Date(d.ts).toLocaleString([], {weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
-    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} +${l.qty} ${escHtml(l.unit)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
+    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} ${lineQtyText(l)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
     const src = d.paidFrom==='other' ? 'Other: '+escHtml(d.otherSource||'') : d.paidFrom==='split' ? 'Split: '+peso(d.paidOther||0)+' from '+escHtml(d.otherSource||'other')+', rest drawer' : 'Drawer';
     return `<div class="card" style="margin-bottom:10px;">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

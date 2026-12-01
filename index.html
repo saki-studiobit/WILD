@@ -161,6 +161,7 @@
   .lockbtn small{display:block;font-size:10px;font-weight:600;margin-top:2px;}
   #watermark-fixed{position:fixed;bottom:1px;left:0;right:0;max-width:460px;margin:0 auto;text-align:center;font-size:9px;color:rgba(34,39,31,0.28);pointer-events:none;z-index:2;padding-bottom:1px;}
 .sched-tbl td,.sched-tbl th{border:1px solid #B9B6AA;}
+input[type=search], .ta input{padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font-size:14px;box-sizing:border-box;}
 </style>
 </head>
 <body>
@@ -4981,7 +4982,7 @@ function ensureSalesReport(date){
   return r;
 }
 function expensesTotal(r){ return r.expenses.reduce((s,e)=>s+e.amount,0); }
-function drawerExpensesTotal(r){ return r.expenses.filter(e=>!e.noDrawer).reduce((s,e)=>s+e.amount,0); }
+function drawerExpensesTotal(r){ return r.expenses.filter(e=>!e.noDrawer).reduce((s,e)=>s+e.amount-(e.otherAmt||0),0); }
 function cashCheckOf(r){
   if(r.tallyCash==null) return null;
   const expected = (r.cashFunds||0) + r.tallyCash - drawerExpensesTotal(r);
@@ -5612,7 +5613,7 @@ function renderSalesExpenses(){
   const editable = isSalesReportEditable(date);
   const rows = r.expenses.length ? r.expenses.map(e=>`
     <div class="activity-row" style="display:flex;justify-content:space-between;align-items:center;">
-      <div ${editable?`onclick="openExpenseEdit('${e.id}')" style="cursor:pointer;"`:''}><p class="activity-text" style="margin:0;">${e.desc}${editable?' <span style="font-size:11px;color:var(--accent);">✎</span>':''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${e.cat||'Other'}${e.deliveryId?' · from delivery'+(e.noDrawer?', not from the cash drawer':''):''}</p></div>
+      <div ${editable?`onclick="openExpenseEdit('${e.id}')" style="cursor:pointer;"`:''}><p class="activity-text" style="margin:0;">${e.desc}${editable?' <span style="font-size:11px;color:var(--accent);">✎</span>':''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${e.cat||'Other'}${e.deliveryId?' · from delivery':''}${payNote(e)?' · '+payNote(e):''}</p></div>
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:13px;font-weight:600;">${peso(e.amount)}</span>
         ${editable && !e.deliveryId ? `<button class="link-btn" style="color:var(--urgent);" onclick="deleteExpense('${e.id}')">✕</button>` : ''}
@@ -5663,7 +5664,7 @@ function saveExpenseEdit(){
     const amount = parseFloat(document.getElementById('exe-amount').value)||0;
     if(!desc){ showToast('Describe the expense'); return; }
     if(amount<=0){ showToast('Enter an amount'); return; }
-    e.desc = desc; e.amount = amount;
+    e.desc = desc; e.amount = amount; if(e.otherAmt && e.otherAmt>=amount) e.otherAmt = Math.max(0, amount-0.01);
   } else {
     const dl = DB.deliveries.find(x=>x.id===e.deliveryId);
     if(dl){ dl.expenseType = cat; persist(['deliveries']); }
@@ -6579,6 +6580,7 @@ function buildRecvRows(supplier){
 }
 function openReceiveDelivery(){
   ui.recvDraft = {supplier:'', receipt:'', paid:'', rows:[]};
+  ui.recvAllItems = false;
   ui.deliveryNote = '';
   ui.screen = 'receive-delivery';
   render();
@@ -6590,7 +6592,7 @@ function syncRecvDraft(){
   if(g('rv-receipt')) d.receipt = g('rv-receipt').value;
   if(g('rv-paid')) d.paid = g('rv-paid').value;
   if(g('rv-exptype')) d.expenseType = g('rv-exptype').value;
-  if(g('rv-paidfrom')) d.paidFrom = g('rv-paidfrom').value;
+  if(g('rv-from')){ d.paidFrom = g('rv-from').value; d.paidOther = g('rv-otheramt') ? g('rv-otheramt').value : ''; d.otherSource = g('rv-src') ? g('rv-src').value : ''; }
   d.rows.forEach((r,i)=>{
     if(g('rv-qty-'+i)) r.qty = g('rv-qty-'+i).value;
     if(g('rv-store-'+i)) r.storeId = g('rv-store-'+i).value;
@@ -6600,6 +6602,7 @@ function onRecvSupplier(v){
   syncRecvDraft();
   const d = ui.recvDraft;
   d.supplier = v;
+  ui.recvAllItems = false;
   d.rows = (v && v!=='__other__') ? buildRecvRows(v) : [];
   render();
 }
@@ -6615,6 +6618,78 @@ function itemPlaceLabel(item){
   const sub = loc ? loc.subs.find(s=>s.id===item.subId) : null;
   return (loc ? loc.name : '') + (sub ? ' · ' + sub.name : '');
 }
+
+/* ---------- split payment (cash drawer + other source) ---------- */
+function paySourceNames(){
+  const used = new Set();
+  DB.salesReports.forEach(r=>(r.expenses||[]).forEach(e=>{ if(e.otherSrc) used.add(e.otherSrc); }));
+  DB.deliveries.forEach(d=>{ if(d.otherSource) used.add(d.otherSource); });
+  return [...new Set(['Tip box', "Owner's money", 'GCash / Bank', ...used])];
+}
+function payFieldsHtml(p, st){
+  st = st || {};
+  const from = (st.paidFrom==='other' || st.paidFrom==='split') ? st.paidFrom : 'drawer';
+  const opt = (v,l)=>`<option value="${v}" ${from===v?'selected':''}>${l}</option>`;
+  return `<div class="field"><label>Paid from</label><select id="${p}-from" style="${SEL_STYLE}" onchange="payToggle('${p}')">${opt('drawer','Cash drawer')}${opt('other','Other (not the cash drawer)')}${opt('split','Split: cash drawer + other')}</select></div>
+  <div id="${p}-extra" style="display:${from==='drawer'?'none':'block'};">
+    <div class="field" id="${p}-amtwrap" style="display:${from==='split'?'block':'none'};"><label>Amount from the other source (pesos)</label><input id="${p}-otheramt" type="number" min="0" step="any" value="${st.paidOther?escHtml(String(st.paidOther)):''}" placeholder="0.00" /><p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">The rest of the amount paid comes from the cash drawer.</p></div>
+    <div class="field"><label>Other money was taken from</label><input id="${p}-src" list="${p}-srcs" value="${escHtml(st.otherSource||'')}" placeholder="e.g. Tip box" maxlength="40" autocomplete="off" /><datalist id="${p}-srcs">${paySourceNames().map(n=>`<option value="${escHtml(n)}"></option>`).join('')}</datalist></div>
+  </div>`;
+}
+function payToggle(p){
+  const v = document.getElementById(p+'-from').value;
+  document.getElementById(p+'-extra').style.display = v==='drawer' ? 'none' : 'block';
+  document.getElementById(p+'-amtwrap').style.display = v==='split' ? 'block' : 'none';
+}
+function payRead(p, total){
+  const g = id=>document.getElementById(id);
+  const from = g(p+'-from').value;
+  if(from==='drawer') return {paidFrom:'drawer', paidOther:0, otherSource:''};
+  const src = g(p+'-src').value.trim().slice(0,40);
+  if(!src){ showToast('Type where the other money was taken from'); return null; }
+  if(from==='other') return {paidFrom:'other', paidOther:total, otherSource:src};
+  const other = Math.round((parseFloat(g(p+'-otheramt').value)||0)*100)/100;
+  if(!(other>0) || !(other<total)){ showToast('The other amount must be more than 0 and less than the amount paid'); return null; }
+  return {paidFrom:'split', paidOther:other, otherSource:src};
+}
+function payNote(e){
+  const src = e.otherSrc || 'another source';
+  if(e.noDrawer) return 'paid from ' + src;
+  if(e.otherAmt) return peso(e.otherAmt) + ' from ' + src + ', ' + peso(e.amount - e.otherAmt) + ' cash drawer';
+  return '';
+}
+function payLabel(d){
+  if(d.paidFrom==='other') return 'Other: ' + (d.otherSource||'');
+  if(d.paidFrom==='split') return 'Split: ' + (d.paidOther||0) + ' from ' + (d.otherSource||'other') + ', rest cash drawer';
+  return 'Cash drawer';
+}
+/* ---------- type-and-search lists ---------- */
+const taReg = {};
+function taHtml(id, items, pick, placeholder){
+  taReg[id] = {items, pick};
+  return `<div class="ta" style="position:relative;"><input id="ta-${id}" placeholder="${escHtml(placeholder)}" autocomplete="off" oninput="taFilter('${id}')" onfocus="taFilter('${id}')" style="width:100%;" /><div id="ta-list-${id}" class="ta-list" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin-top:4px;"></div></div>`;
+}
+function taFilter(id){
+  const reg = taReg[id], inp = document.getElementById('ta-'+id), list = document.getElementById('ta-list-'+id);
+  if(!reg || !inp || !list) return;
+  const q = inp.value.trim().toLowerCase();
+  const hits = reg.items.map((x,i)=>({x,i})).filter(({x})=>!q || x.l.toLowerCase().includes(q) || (x.s||'').toLowerCase().includes(q)).slice(0,60);
+  list.innerHTML = hits.length ? hits.map(({x,i})=>`<div onclick="taPick('${id}',${i})" style="padding:10px 12px;border-top:1px solid var(--border);cursor:pointer;"><span style="font-size:14px;">${escHtml(x.l)}</span>${x.s?`<span style="display:block;font-size:11px;color:var(--text-muted);">${escHtml(x.s)}</span>`:''}</div>`).join('') : `<div style="padding:10px 12px;font-size:12px;color:var(--text-muted);">No match</div>`;
+  list.style.display = 'block';
+}
+function taPick(id, i){
+  const reg = taReg[id]; if(!reg) return;
+  const list = document.getElementById('ta-list-'+id); if(list) list.style.display = 'none';
+  reg.pick(reg.items[i].v);
+}
+document.addEventListener('click', e=>{ if(!e.target.closest('.ta')) document.querySelectorAll('.ta-list').forEach(l=>l.style.display='none'); });
+function rvFilterRows(inp){
+  const q = inp.value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('.rv-row').forEach(el=>{ const ok = !q || el.dataset.name.includes(q); el.style.display = ok ? '' : 'none'; if(ok) shown++; });
+  const n = document.getElementById('rv-nomatch'); if(n) n.style.display = (q && !shown) ? 'block' : 'none';
+}
+function rvShowAllItems(){ syncRecvDraft(); ui.recvAllItems = true; render(); }
 function syncDeliveryExpense(d){
   // returns 'ok' | 'none' | 'locked' | 'missing'
   const date = d.date;
@@ -6632,7 +6707,7 @@ function syncDeliveryExpense(d){
   if(!r) r = ensureSalesReport(date);
   const desc = 'Delivery: ' + d.supplier + (d.receipt ? ' (' + d.receipt + ')' : '');
   const exp = existing || {id:uid('exp'), deliveryId:d.id};
-  exp.desc = desc; exp.cat = d.expenseType || 'Supplies'; exp.amount = d.paid; exp.addedBy = d.by; exp.noDrawer = d.paidFrom==='other';
+  exp.desc = desc; exp.cat = d.expenseType || 'Supplies'; exp.amount = d.paid; exp.addedBy = d.by; exp.noDrawer = d.paidFrom==='other'; exp.otherAmt = d.paidFrom==='split' ? (d.paidOther||0) : 0; exp.otherSrc = d.paidFrom!=='drawer' ? (d.otherSource||'') : '';
   if(!existing) r.expenses.push(exp);
   d.expenseLinked = true;
   persist(['salesReports']);
@@ -6661,6 +6736,10 @@ function renderReceiveDelivery(){
   const supplierOpts = `<option value="">Choose supplier</option>`
     + names.map(n=>`<option value="${escHtml(n)}" ${supplierKey(n)===supplierKey(d.supplier)?'selected':''}>${escHtml(n)}</option>`).join('')
     + `<option value="__other__" ${d.supplier==='__other__'?'selected':''}>Other / not listed</option>`;
+  const supplierLabel = d.supplier==='__other__' ? 'Other / not listed' : d.supplier;
+  const supplierField = d.supplier
+    ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);"><span style="font-size:14px;font-weight:600;">${escHtml(supplierLabel)}</span><button type="button" class="link-btn" onclick="onRecvSupplier('')">Change</button></div>`
+    : taHtml('supplier', [...names.map(n=>({v:n, l:n, s:DB.items.filter(i=>supplierKey(i.supplier)===supplierKey(n)).length+' items'})), {v:'__other__', l:'Other / not listed', s:'Supplier not in the list'}], onRecvSupplier, 'Type to search supplier…');
   const rowsHtml = d.rows.map((r,i)=>{
     const entries = r.itemIds.map(id=>DB.items.find(x=>x.id===id)).filter(Boolean);
     if(!entries.length) return '';
@@ -6669,7 +6748,7 @@ function renderReceiveDelivery(){
     const storeHtml = entries.length > 1
       ? `<p style="font-size:11px;color:var(--text-muted);margin:8px 0 3px;">Where did you store it?</p><select id="rv-store-${i}" style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;background:var(--surface);color:var(--text);" aria-label="Where did you store ${escHtml(r.name)}">${entries.map(x=>`<option value="${x.id}" ${x.id===r.storeId?'selected':''}>${escHtml(itemPlaceLabel(x))} (${x.qty} now)</option>`).join('')}</select>`
       : `<p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">Stored in ${escHtml(itemPlaceLabel(entries[0]))}</p>`;
-    return `<div style="padding:10px 0;border-top:1px solid var(--border);">
+    return `<div class="rv-row" data-name="${escHtml(r.name.toLowerCase())}" style="padding:10px 0;border-top:1px solid var(--border);">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(r.name)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">Have ${total} ${escHtml(r.unit)}${ordered?' · Ordered':''}</p></div>
         <div style="display:flex;align-items:center;gap:4px;"><input id="rv-qty-${i}" type="number" min="0" step="any" value="${escHtml(r.qty)}" placeholder="0" style="width:76px;text-align:center;border:1px solid var(--border);border-radius:10px;padding:8px 4px;background:var(--surface);" aria-label="${escHtml(r.name)} received" /><span style="font-size:12px;color:var(--text-muted);">${escHtml(r.unit)}</span></div>
@@ -6680,24 +6759,26 @@ function renderReceiveDelivery(){
   const listed = new Set(d.rows.map(r=>r.name.trim().toLowerCase()+'|'+r.unit));
   const extraGroups = {};
   DB.items.forEach(i=>{ const k = recvGroupKey(i); if(!listed.has(k) && !extraGroups[k]) extraGroups[k] = i; });
-  const extraOpts = Object.keys(extraGroups).sort((a,b)=>extraGroups[a].name.localeCompare(extraGroups[b].name))
-    .map(k=>`<option value="${escHtml(k)}">${escHtml(extraGroups[k].name)} (${escHtml(extraGroups[k].unit)})</option>`).join('');
+  const extraItems = Object.keys(extraGroups).sort((a,b)=>extraGroups[a].name.localeCompare(extraGroups[b].name))
+    .map(k=>({v:k, l:extraGroups[k].name+' ('+extraGroups[k].unit+')', s:extraGroups[k].supplier?('Supplier: '+extraGroups[k].supplier):''}));
   const noSupplierHint = names.length ? '' : `<p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">No suppliers set on items yet. Choose "Other / not listed" and add items below.</p>`;
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="ui.recvDraft=null;openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Log Delivery</p></div></header>
   <div class="screen" style="padding-top:0;">
-    <div class="field"><label>Supplier</label><select onchange="onRecvSupplier(this.value)">${supplierOpts}</select>${noSupplierHint}</div>
+    <div class="field"><label>Supplier</label>${supplierField}${noSupplierHint}</div>
     ${(d.supplier) ? `
       <div class="card" style="padding:4px 16px 10px;">
         <p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 0;">HOW MUCH ARRIVED</p>
         <p style="font-size:11px;color:var(--text-muted);margin:2px 0 4px;">Enter the actual units you count (for example bricks), not cases or the order amount. Leave blank anything that didn't arrive.</p>
         ${rowsHtml || '<div class="empty-note">No items are tagged with this supplier yet. Add items below.</div>'}
-        <div style="margin-top:10px;"><select onchange="onRecvAdd(this.value)" aria-label="Add another item" style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;background:var(--surface);color:var(--text);"><option value="">Add another item...</option>${extraOpts}</select></div>
+        ${d.rows.length>1 ? `<div style="margin-top:8px;"><input type="search" placeholder="Search items in this list…" oninput="rvFilterRows(this)" style="width:100%;" /><p id="rv-nomatch" style="display:none;font-size:12px;color:var(--text-muted);margin:8px 0 0;">No item matches. Try the search below for items from other suppliers.</p></div>` : ''}
+        ${(d.supplier==='__other__' || ui.recvAllItems) ? `<div style="margin-top:12px;"><p style="font-size:11px;color:var(--text-muted);margin:0 0 4px;">${d.supplier==='__other__'?'Search any item':'Search all items, including other suppliers'}</p>${taHtml('additem', extraItems, onRecvAdd, 'Type to search items…')}</div>`
+          : `<div style="margin-top:10px;"><button type="button" class="link-btn" onclick="rvShowAllItems()">Item from another supplier? Search all items</button></div>`}
       </div>
       <div class="field" style="margin-top:14px;"><label>Delivery receipt no. (optional)</label><input id="rv-receipt" value="${escHtml(d.receipt)}" placeholder="e.g. DR 4821" /></div>
       <div class="field"><label>Amount paid, in pesos (optional)</label><input id="rv-paid" type="number" min="0" step="any" value="${escHtml(d.paid)}" placeholder="0.00" /></div>
       <div class="field"><label>Expense type</label><select id="rv-exptype" style="${SEL_STYLE}">${expenseTypeOptions(d.expenseType||'Supplies')}</select></div>
-      <div class="field"><label>Paid from</label><select id="rv-paidfrom" style="${SEL_STYLE}"><option value="drawer" ${d.paidFrom!=='other'?'selected':''}>Cash drawer</option><option value="other" ${d.paidFrom==='other'?'selected':''}>Other (not the cash drawer)</option></select></div>
+      ${payFieldsHtml('rv', d)}
       <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">If an amount is entered, it is added to today's Daily Expenses.</p>
       <button class="btn" onclick="saveDelivery()">Save delivery</button>` : ''}
     ${renderTodayDeliveriesBlock()}
@@ -6727,13 +6808,15 @@ function saveDelivery(){
     if(isNaN(paid) || paid<0){ showToast('Check the amount paid'); return; }
     paid = Math.round(paid*100)/100;
   }
+  let pay = {paidFrom:'drawer', paidOther:0, otherSource:''};
+  if(paid>0){ pay = payRead('rv', paid); if(!pay) return; }
   const lines = picked.map(({item,q})=>{
     const before = item.qty;
     item.qty = Math.round((item.qty + q)*100)/100;
     return {itemId:item.id, name:item.name, unit:item.unit, qty:q, before, after:item.qty, where:itemPlaceLabel(item)};
   });
   const supplierLabel = (!d.supplier || d.supplier==='__other__') ? 'Other supplier' : d.supplier;
-  const delivery = {id:uid('dl'), ts:Date.now(), date:dateStr(new Date()), supplier:supplierLabel, receipt:String(d.receipt||'').trim().slice(0,40), by:u.name, paid, lines, expenseType:d.expenseType||'Supplies', paidFrom:d.paidFrom==='other'?'other':'drawer', expenseLinked:false};
+  const delivery = {id:uid('dl'), ts:Date.now(), date:dateStr(new Date()), supplier:supplierLabel, receipt:String(d.receipt||'').trim().slice(0,40), by:u.name, paid, lines, expenseType:d.expenseType||'Supplies', paidFrom:pay.paidFrom, paidOther:pay.paidOther, otherSource:pay.otherSource, expenseLinked:false};
   DB.deliveries.unshift(delivery);
   const exRes = syncDeliveryExpense(delivery);
   persist(['items','deliveries']);
@@ -6767,7 +6850,7 @@ function renderReceivingHub(){
   const items = [];
   DB.deliveries.filter(d=>d.date===today).forEach(d=>items.push({ts:d.ts, html:`<p style="font-size:13px;font-weight:600;margin:0;">🚚 ${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${d.lines.length} item${d.lines.length===1?'':'s'} · ${new Date(d.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})} · ${escHtml(d.by)}</p>`}));
   const r = findSalesReport(edate);
-  (r?r.expenses:[]).filter(e=>!e.deliveryId).forEach(e=>items.push({ts:e.ts||0, html:`<div style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">💸 ${escHtml(e.desc)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(e.cat||'Other')}${e.ts?' · '+new Date(e.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}):''}${e.addedBy?' · '+escHtml(e.addedBy):''}</p></div><span style="font-size:13px;font-weight:600;">${peso(e.amount)}</span></div>`}));
+  (r?r.expenses:[]).filter(e=>!e.deliveryId).forEach(e=>items.push({ts:e.ts||0, html:`<div style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">💸 ${escHtml(e.desc)}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(e.cat||'Other')}${e.ts?' · '+new Date(e.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}):''}${e.addedBy?' · '+escHtml(e.addedBy):''}${payNote(e)?' · '+escHtml(payNote(e)):''}</p></div><span style="font-size:13px;font-weight:600;">${peso(e.amount)}</span></div>`}));
   items.sort((a,b)=>b.ts-a.ts);
   const rows = items.length ? items.map(i=>`<div style="padding:10px 0;border-top:1px solid var(--border);">${i.html}</div>`).join('') : `<p style="font-size:12px;color:var(--text-muted);margin:8px 0 4px;">Nothing logged today yet.</p>`;
   return `
@@ -6776,7 +6859,7 @@ function renderReceivingHub(){
     <button class="btn" style="margin-bottom:10px;" onclick="openReceiveDelivery()">🚚 Log Delivery</button>
     <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openLogExpense()">💸 Log Expenses</button>
     <div class="card" style="margin-top:18px;padding:4px 16px 10px;"><p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:10px 0 0;">TODAY'S LOGS</p>${rows}</div>
-    ${isMgr(u) ? `<div style="text-align:center;margin-top:12px;"><button class="link-btn" style="font-size:12px;" onclick="openDeliveriesScreen()">Delivery history</button></div>` : ''}
+    <div style="text-align:center;margin-top:12px;"><button class="link-btn" style="font-size:12px;" onclick="openDeliveriesScreen('hub')">Delivery history</button></div>
   </div>`;
 }
 function openLogExpense(){ ui.screen='log-expense'; render(); }
@@ -6800,7 +6883,7 @@ function renderLogExpense(){
     <div class="field"><label>Category</label><select id="lx-cat" style="${SEL_STYLE}">${opts}</select></div>
     ${expenseCatsLink()}
     <div class="field"><label>Amount</label><input id="lx-amount" type="number" min="0" step="0.01" placeholder="0.00" /></div>
-    <div class="field"><label>Paid from</label><select id="lx-from" style="${SEL_STYLE}"><option value="drawer">Cash drawer</option><option value="other">Other (not the cash drawer)</option></select></div>
+    ${payFieldsHtml('lx', {})}
     <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">This is added to today's Daily Expenses.</p>
     <button class="btn" onclick="saveLoggedExpense()">Save expense</button>`;
   } else {
@@ -6820,18 +6903,20 @@ function saveLoggedExpense(){
   const desc = document.getElementById('lx-desc').value.trim();
   const cat = document.getElementById('lx-cat').value;
   const amount = Math.round((parseFloat(document.getElementById('lx-amount').value)||0)*100)/100;
-  const from = document.getElementById('lx-from').value;
   if(!desc){ showToast('Describe the expense'); return; }
   if(amount<=0){ showToast('Enter an amount'); return; }
   const r = ensureSalesReport(date);
   const u = currentUser();
   const e = {id:uid('exp'), desc, cat, amount, addedBy:u.name, ts:Date.now()};
-  if(from==='other') e.noDrawer = true;
+  const pay = payRead('lx', amount); if(!pay) return;
+  if(pay.paidFrom==='other') e.noDrawer = true;
+  if(pay.paidFrom==='split') e.otherAmt = pay.otherSource ? pay.paidOther : 0;
+  if(pay.paidFrom!=='drawer') e.otherSrc = pay.otherSource;
   r.expenses.push(e);
   ui.salesReportDate = ui.salesReportDate || date;
   persist(['salesReports']);
   logActivity(`logged expense "${desc}" (${peso(amount)}) in daily sales report`);
-  ui.expenseDone = {desc, cat, amount, from};
+  ui.expenseDone = {desc, cat, amount, note:payNote(e)};
   ui.screen = 'expense-saved';
   render();
 }
@@ -6840,25 +6925,72 @@ function renderExpenseSaved(){
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="openReceivingHub()">‹</button><p class="greet" style="font-size:16px;">Expense saved</p></div></header>
   <div class="screen" style="padding-top:0;">
-    <div class="card" style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.desc||'')}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(d.cat||'')} · ${d.from==='other'?'Other (not the cash drawer)':'Cash drawer'}</p></div><span style="font-size:13px;font-weight:600;">${peso(d.amount||0)}</span></div>
+    <div class="card" style="display:flex;justify-content:space-between;gap:8px;"><div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.desc||'')}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${escHtml(d.cat||'')} · ${escHtml(d.note||'Cash drawer')}</p></div><span style="font-size:13px;font-weight:600;">${peso(d.amount||0)}</span></div>
     <p style="font-size:12px;text-align:center;margin-top:10px;font-weight:600;">Added to today's Daily Expenses.</p>
     <button class="btn btn-secondary" style="margin-top:14px;" onclick="openLogExpense()">Log another expense</button>
     <button class="btn" style="margin-top:10px;" onclick="openReceivingHub()">Done</button>
   </div>`;
 }
 
-function openDeliveriesScreen(){
-  if(!isMgr(currentUser())) return;
+function openDeliveriesScreen(from){
+  ui.delFrom = from || '';
+  ui.delDate = dateStr(new Date());
+  ui.delQuery = '';
   ui.screen = 'deliveries';
   render();
 }
-function renderDeliveries(){
+function shiftDeliveriesDate(delta){
+  const next = addDays(ui.delDate || dateStr(new Date()), delta);
+  if(next > dateStr(new Date())) return;
+  ui.delDate = next;
+  render();
+}
+function delSearch(v){
+  ui.delQuery = v;
+  const box = document.getElementById('del-results');
+  if(box) box.innerHTML = deliveriesListHtml();
+  const nav = document.getElementById('del-nav');
+  if(nav) nav.style.display = v.trim() ? 'none' : 'flex';
+}
+function deliveriesListHtml(){
   const u = currentUser();
   const mgr = isMgr(u);
-  const todayStr = dateStr(new Date());
-  const list = DB.deliveries.filter(d=>mgr || d.date===todayStr).sort((a,b)=>b.ts-a.ts);
-  const month = dateStr(new Date()).slice(0,7);
-  const monthPaid = list.filter(d=>d.date.slice(0,7)===month && d.paid!=null).reduce((s,d)=>s+d.paid,0);
+  const q = (ui.delQuery||'').trim().toLowerCase();
+  let list;
+  if(q){
+    list = DB.deliveries.filter(d=>
+      (d.supplier||'').toLowerCase().includes(q) || (d.receipt||'').toLowerCase().includes(q) || (d.by||'').toLowerCase().includes(q) ||
+      d.lines.some(l=>(l.name||'').toLowerCase().includes(q))
+    ).sort((a,b)=>b.ts-a.ts).slice(0,100);
+  } else {
+    list = DB.deliveries.filter(d=>d.date===ui.delDate).sort((a,b)=>b.ts-a.ts);
+  }
+  if(!list.length){
+    const dl = new Date(ui.delDate+'T00:00:00').toLocaleDateString([], {weekday:'long', month:'short', day:'numeric'});
+    return `<div class="empty-note">${q ? 'No deliveries match "'+escHtml(ui.delQuery.trim())+'".' : 'No deliveries logged on '+dl+'.'}</div>`;
+  }
+  const cards = list.map(d=>{
+    const when = new Date(d.ts).toLocaleString([], {weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
+    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} +${l.qty} ${escHtml(l.unit)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
+    const src = d.paidFrom==='other' ? 'Other: '+escHtml(d.otherSource||'') : d.paidFrom==='split' ? 'Split: '+peso(d.paidOther||0)+' from '+escHtml(d.otherSource||'other')+', rest drawer' : 'Drawer';
+    return `<div class="card" style="margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+        <div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 6px;">${when} · received by ${escHtml(d.by)}${d.editedBy?` · edited by ${escHtml(d.editedBy)}`:''}</p></div>
+        ${d.paid!=null && mgr ? `<div style="text-align:right;"><p style="font-size:13px;font-weight:600;margin:0;white-space:nowrap;">${peso(d.paid)}</p><p style="font-size:10px;color:var(--text-muted);margin:2px 0 0;">${escHtml(d.expenseType||'Supplies')} · ${src}</p>${d.paid>0&&!d.expenseLinked?`<p style="font-size:10px;color:var(--urgent);margin:2px 0 0;">Not in Daily Expenses</p>`:''}</div>` : ''}
+      </div>
+      ${lines}
+      ${mgr?`<button class="link-btn" style="margin-top:8px;font-size:12px;" onclick="openDeliveryEdit('${d.id}')">Edit amounts</button>`:''}
+    </div>`;
+  }).join('');
+  return (q ? `<p style="font-size:11px;color:var(--text-muted);margin:0 0 8px;">${list.length}${list.length===100?'+':''} result${list.length===1?'':'s'}, all days</p>` : '') + cards;
+}
+function renderDeliveries(){
+  const u = currentUser();
+  if(!ui.delDate) ui.delDate = dateStr(new Date());
+  const today = dateStr(new Date());
+  const month = today.slice(0,7);
+  const monthPaid = DB.deliveries.filter(d=>d.date.slice(0,7)===month && d.paid!=null).reduce((s,d)=>s+d.paid,0);
+  const ownerSummary = isOwner(u) ? `<div style="text-align:right;flex:0 0 auto;line-height:1.25;"><p style="margin:0;font-size:9px;color:var(--text-muted);font-weight:700;">PAID THIS MONTH</p><p style="margin:0;font-size:14px;font-weight:700;color:var(--accent);">${peso(monthPaid)}</p></div>` : '';
   const autoTrimOn = DB.settings.autoTrimDeliveries !== false;
   const ownerTools = isOwner(u) ? `
     <div style="margin-bottom:12px;"><button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="openDeliveriesDownloadModal()">⬇ Download report</button></div>
@@ -6866,24 +6998,20 @@ function renderDeliveries(){
       <div><p style="font-size:13px;font-weight:600;margin:0;">Auto-delete after 30 days</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">Removes the delivery log only. Your counts are not changed. Download first if you want to keep it.</p></div>
       <button class="btn ${autoTrimOn?'':'btn-secondary'}" style="width:auto;padding:8px 14px;" onclick="toggleAutoTrimDeliveries()">${autoTrimOn?'On':'Off'}</button>
     </div>` : '';
-  const rows = list.length ? list.map(d=>{
-    const when = new Date(d.ts).toLocaleString([], {weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
-    const lines = d.lines.map(l=>`<p style="font-size:12px;margin:2px 0 0;">${escHtml(l.name)} +${l.qty} ${escHtml(l.unit)} <span style="color:var(--text-muted);">· ${escHtml(l.where)}</span></p>`).join('');
-    return `<div class="card" style="margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-        <div><p style="font-size:13px;font-weight:600;margin:0;">${escHtml(d.supplier)}${d.receipt?' · '+escHtml(d.receipt):''}</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 6px;">${when} · received by ${escHtml(d.by)}${d.editedBy?` · edited by ${escHtml(d.editedBy)}`:''}</p></div>
-        ${d.paid!=null && mgr ? `<div style="text-align:right;"><p style="font-size:13px;font-weight:600;margin:0;white-space:nowrap;">${peso(d.paid)}</p><p style="font-size:10px;color:var(--text-muted);margin:2px 0 0;">${escHtml(d.expenseType||'Supplies')} · ${d.paidFrom==='other'?'Other':'Drawer'}</p>${d.paid>0&&!d.expenseLinked?`<p style="font-size:10px;color:var(--urgent);margin:2px 0 0;">Not in Daily Expenses</p>`:''}</div>` : ''}
-      </div>
-      ${lines}
-      ${mgr?`<button class="link-btn" style="margin-top:8px;font-size:12px;" onclick="openDeliveryEdit('${d.id}')">Edit amounts</button>`:''}
+  const dateLabel = new Date(ui.delDate+'T00:00:00').toLocaleDateString([], {weekday:'long', month:'short', day:'numeric'});
+  const q = (ui.delQuery||'').trim();
+  const nav = `<div id="del-nav" style="display:${q?'none':'flex'};align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <button class="btn btn-secondary" style="width:auto;padding:8px 12px;" onclick="shiftDeliveriesDate(-1)">‹ Prev</button>
+      <span style="font-size:13px;font-weight:600;">${ui.delDate===today?'Today · ':''}${dateLabel}</span>
+      <button class="btn btn-secondary" style="width:auto;padding:8px 12px;${ui.delDate>=today?'opacity:.4;':''}" onclick="shiftDeliveriesDate(1)">Next ›</button>
     </div>`;
-  }).join('') : `<div class="empty-note">${mgr?'No deliveries logged yet.':'No deliveries logged today.'}</div>`;
   return `
-  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">${mgr?'Deliveries':'Today\'s deliveries'}</p></div></header>
+  <header class="topbar" style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div class="back-row"><button class="back-btn" onclick="ui.delFrom==='hub'?openReceivingHub():backToMain()">‹</button><p class="greet" style="font-size:16px;">Deliveries</p></div>${ownerSummary}</header>
   <div class="screen" style="padding-top:0;">
     ${ownerTools}
-    ${mgr ? `<div class="card" style="background:var(--accent-light);margin-bottom:14px;"><p style="margin:0 0 4px;font-size:12px;color:var(--accent);font-weight:600;">PAID FOR DELIVERIES THIS MONTH</p><p style="margin:0;font-size:22px;font-weight:700;color:var(--accent);">${peso(monthPaid)}</p></div>` : ''}
-    ${rows}
+    <input type="search" id="del-search" value="${escHtml(ui.delQuery||'')}" placeholder="Search supplier, item or receipt…" oninput="delSearch(this.value)" style="width:100%;margin-bottom:10px;" />
+    ${nav}
+    <div id="del-results">${deliveriesListHtml()}</div>
   </div>`;
 }
 function openDeliveryEdit(id){
@@ -6906,7 +7034,7 @@ function renderDeliveryEditModal(){
       <div class="field"><label>Delivery receipt no.</label><input id="de-receipt" value="${escHtml(d.receipt||'')}" /></div>
       <div class="field"><label>Amount paid, in pesos</label><input id="de-paid" type="number" min="0" step="any" value="${d.paid!=null?d.paid:''}" /></div>
       <div class="field"><label>Expense type</label><select id="de-exptype" style="${SEL_STYLE}">${expenseTypeOptions(d.expenseType||'Supplies')}</select></div>
-      <div class="field"><label>Paid from</label><select id="de-paidfrom" style="${SEL_STYLE}"><option value="drawer" ${d.paidFrom!=='other'?'selected':''}>Cash drawer</option><option value="other" ${d.paidFrom==='other'?'selected':''}>Other (not the cash drawer)</option></select></div>
+      ${payFieldsHtml('de', d)}
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
         <button type="button" class="btn" onclick="saveDeliveryEdit()">Save</button>
@@ -6946,7 +7074,9 @@ function saveDeliveryEdit(){
   d.receipt = g('de-receipt').value.trim().slice(0,40);
   d.paid = paid;
   d.expenseType = g('de-exptype').value;
-  d.paidFrom = g('de-paidfrom').value==='other' ? 'other' : 'drawer';
+  let pay = {paidFrom:'drawer', paidOther:0, otherSource:''};
+  if(paid>0){ pay = payRead('de', paid); if(!pay) return; }
+  d.paidFrom = pay.paidFrom; d.paidOther = pay.paidOther; d.otherSource = pay.otherSource;
   d.editedBy = u.name;
   d.editedAt = Date.now();
   const exRes = syncDeliveryExpense(d);
@@ -7009,7 +7139,7 @@ function downloadDeliveriesCSV(){
     const time = new Date(d.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
     if(d.paid!=null) totalPaid += d.paid;
     d.lines.forEach((l,i)=>{
-      rows.push([d.date, time, d.supplier, d.receipt||'', l.name, l.qty, l.unit, l.where, d.by, (i===0 && d.paid!=null) ? d.paid : '', (i===0 && d.paid!=null) ? (d.expenseType||'Supplies') : '', (i===0 && d.paid!=null) ? (d.paidFrom==='other'?'Other':'Cash drawer') : '']);
+      rows.push([d.date, time, d.supplier, d.receipt||'', l.name, l.qty, l.unit, l.where, d.by, (i===0 && d.paid!=null) ? d.paid : '', (i===0 && d.paid!=null) ? (d.expenseType||'Supplies') : '', (i===0 && d.paid!=null) ? payLabel(d) : '']);
     });
   });
   rows.push(['TOTAL PAID','','','','','','','','', Math.round(totalPaid*100)/100,'','']);

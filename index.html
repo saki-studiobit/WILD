@@ -342,7 +342,40 @@ function showToast(msg){
 }
 
 function linkKey(i){
-  return String(i.name||'').trim().replace(/\s+/g,' ').toLowerCase() + '|' + String(i.unit||'').trim().toLowerCase();
+  return String(i.name||'').trim().replace(/\s+/g,' ').toLowerCase();
+}
+function unitEq(a,b){ return String(a||'').trim().toLowerCase()===String(b||'').trim().toLowerCase(); }
+/* Items with the same name are linked. linkFactor/linkUnit on an item: 1 <its unit> = linkFactor <linkUnit>. */
+function linkMainUnit(group){
+  const c = group.find(i=>i.linkFactor>0 && String(i.linkUnit||'').trim());
+  return c ? String(c.linkUnit).trim() : String(group[0].unit||'').trim();
+}
+function unitFactorToMain(i, main){
+  if(unitEq(i.unit, main)) return 1;
+  if(i.linkFactor>0 && unitEq(i.linkUnit, main)) return i.linkFactor;
+  return null;
+}
+function groupInfo(group){
+  const main = linkMainUnit(group);
+  const r2 = x=>Math.round(x*100)/100;
+  const facs = group.map(i=>unitFactorToMain(i, main));
+  if(facs.every(f=>f!==null)){
+    const total = r2(group.reduce((sum,i,k)=>sum+(i.qty||0)*facs[k],0));
+    const low = Math.max(...group.map((i,k)=>(i.low||0)*facs[k]));
+    const urgent = Math.max(...group.map((i,k)=>(i.urgent||0)*facs[k]));
+    const status = total<=urgent ? 'urgent' : total<=low ? 'low' : 'ok';
+    return {converted:true, unit:main, total, status, text: total+' '+escHtml(main), mixed: group.some(i=>!unitEq(i.unit,main))};
+  }
+  const parts = new Map();
+  group.forEach(i=>{
+    const k = String(i.unit||'').trim().toLowerCase();
+    if(!parts.has(k)) parts.set(k, {unit:i.unit, qty:0, low:0, urgent:0});
+    const p = parts.get(k); p.qty += (i.qty||0); p.low = Math.max(p.low, i.low||0); p.urgent = Math.max(p.urgent, i.urgent||0);
+  });
+  const arr = Array.from(parts.values());
+  const st = arr.map(p=>p.qty<=p.urgent ? 'urgent' : p.qty<=p.low ? 'low' : 'ok');
+  const status = st.includes('urgent') ? 'urgent' : st.includes('low') ? 'low' : 'ok';
+  return {converted:false, unit:'', total:arr.map(p=>r2(p.qty)+' '+escHtml(p.unit)).join(' + '), status, text: arr.map(p=>r2(p.qty)+' '+escHtml(p.unit)).join(' + '), mixed:true};
 }
 function linkedItems(item){
   const k = linkKey(item);
@@ -351,12 +384,7 @@ function linkedItems(item){
 function itemStatus(item){
   const group = linkedItems(item);
   if(!group.length) group.push(item);
-  const total = group.reduce((s,i)=>s+(i.qty||0),0);
-  const low = Math.max(...group.map(i=>i.low||0));
-  const urgent = Math.max(...group.map(i=>i.urgent||0));
-  if(total <= urgent) return 'urgent';
-  if(total <= low) return 'low';
-  return 'ok';
+  return groupInfo(group).status;
 }
 function statusLabel(s){ return s==='urgent'?'Urgent':s==='low'?'Running low':'Monitoring'; }
 function statusBadgeClass(s){ return s==='urgent'?'badge-urgent':s==='low'?'badge-low':'badge-ok'; }
@@ -894,8 +922,8 @@ function openItemEditModal(itemId){
   const subId = item ? item.subId : (loc && loc.subs[0] ? loc.subs[0].id : null);
   ui.modal = {
     type:'item-form', itemId,
-    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', deliveryUnit:item.deliveryUnit||'', deliveryFactor:item.deliveryFactor||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
-                : {name:'', brand:'', supplier:'', deliveryUnit:'', deliveryFactor:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
+    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', deliveryUnit:item.deliveryUnit||'', deliveryFactor:item.deliveryFactor||'', linkFactor:item.linkFactor||'', linkUnit:item.linkUnit||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
+                : {name:'', brand:'', supplier:'', deliveryUnit:'', deliveryFactor:'', linkFactor:'', linkUnit:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
     selectedCat: catId, selectedSub: subId
   };
   render();
@@ -1056,7 +1084,7 @@ function groupOpenedTag(items){
   if(!lines.length) return '';
   return lines.map(l=>{
     const w = openedLineLoc(l);
-    return '<br>📍 ' + ((l.qty||0) ? escHtml(String(l.qty)) + ' opened' : 'Opened') + (l.note ? ' ' + escHtml(l.note) : '') + (w ? ' in ' + escHtml(w) : '');
+    return '<br>📍 ' + (l.note ? escHtml(l.note) + (w ? ' in ' + escHtml(w) : '') : (w ? escHtml(w) : 'Opened'));
   }).join('');
 }
 function openedTag(i){ return i.trackOpened ? groupOpenedTag([i]) : ''; }
@@ -1084,6 +1112,7 @@ function commitItemQty(itemId){
 }
 
 function dlvFields(d){ const f = parseFloat(d.deliveryFactor), u = String(d.deliveryUnit||'').trim().slice(0,20); return (u && f>0) ? {deliveryUnit:u, deliveryFactor:f} : {deliveryUnit:'', deliveryFactor:0}; }
+function linkFields(d){ const f = parseFloat(d.linkFactor), u = String(d.linkUnit||'').trim().slice(0,20); return (u && f>0 && !unitEq(u,d.unit)) ? {linkUnit:u, linkFactor:f} : {linkUnit:'', linkFactor:0}; }
 function syncItemDraftFromDOM(){
   if(!ui.modal || ui.modal.type!=='item-form') return;
   const g = id => document.getElementById(id);
@@ -1096,6 +1125,8 @@ function syncItemDraftFromDOM(){
   if(g('it-unit')) d.unit = g('it-unit').value;
   if(g('it-dunit')) d.deliveryUnit = g('it-dunit').value;
   if(g('it-dfactor')) d.deliveryFactor = g('it-dfactor').value;
+  if(g('it-lfactor')) d.linkFactor = g('it-lfactor').value;
+  if(g('it-lunit')) d.linkUnit = g('it-lunit').value;
   if(g('it-qty')) d.qty = parseFloat(g('it-qty').value)||0;
   if(g('it-low')) d.low = parseFloat(g('it-low').value)||0;
   if(g('it-urgent')) d.urgent = parseFloat(g('it-urgent').value)||0;
@@ -1163,16 +1194,18 @@ function saveNewOrEditedItem(){
   const u = currentUser();
   if(ui.modal.itemId){
     const item = DB.items.find(i=>i.id===ui.modal.itemId);
-    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
+    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
     if(isMgr(u)){ item.low = d.low; item.urgent = d.urgent; item.pinned = d.pinned; item.freshProduce = d.freshProduce; item.trackOpened = d.trackOpened; }
     item.updatedBy = u.name; item.updatedAt = Date.now();
     logActivity(`edited item ${name}`);
   } else {
-    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
+    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
     logActivity(`added new item ${name}`);
   }
   persist(['items']);
+  const grp = DB.items.filter(i=>linkKey(i)===linkKey({name}));
   closeModal();
+  if(grp.length>1 && !groupInfo(grp).converted) showToast('Linked with the same item in a different unit. A manager can set how they convert in Edit item details.');
 }
 function openDeleteAllInventory(){
   if(!isOwner(currentUser())) return;
@@ -2959,11 +2992,9 @@ function groupedProductStatuses(){
     groups.get(key).push(i);
   });
   return Array.from(groups.values()).map(group=>{
-    const total = Math.round(group.reduce((s,i)=>s+i.qty,0)*100)/100;
-    const low = Math.max(...group.map(i=>i.low||0));
-    const urgent = Math.max(...group.map(i=>i.urgent||0));
-    const status = total<=urgent ? 'urgent' : total<=low ? 'low' : 'ok';
-    return {name:group[0].name, unit:group[0].unit, total, status, itemIds:group.map(i=>i.id), locCount:group.length, supplier:(group.find(i=>(i.supplier||'').trim())||{}).supplier||'', supplierPhone:(group.find(i=>(i.supplierPhone||'').trim())||{}).supplierPhone||'', supplierNote:(group.find(i=>(i.supplierNote||'').trim())||{}).supplierNote||'', fresh:group.some(i=>i.freshProduce)};
+    const info = groupInfo(group);
+    const total = info.converted ? info.total : info.text, status = info.status;
+    return {name:group[0].name, unit:info.converted ? info.unit : '', total, status, itemIds:group.map(i=>i.id), locCount:group.length, supplier:(group.find(i=>(i.supplier||'').trim())||{}).supplier||'', supplierPhone:(group.find(i=>(i.supplierPhone||'').trim())||{}).supplierPhone||'', supplierNote:(group.find(i=>(i.supplierNote||'').trim())||{}).supplierNote||'', fresh:group.some(i=>i.freshProduce)};
   });
 }
 function setHomeFilter(f){ ui.homeFilter = (ui.homeFilter===f) ? 'all' : f; render(); }
@@ -3384,16 +3415,14 @@ function renderStock(){
           <span class="badge ${statusBadgeClass(s)}">${statusLabel(s)}</span>
         </div>`;
       }
-      const total = Math.round(group.reduce((sum,i)=>sum+i.qty,0)*100)/100;
-      const groupLow = Math.max(...group.map(i=>i.low||0));
-      const groupUrgent = Math.max(...group.map(i=>i.urgent||0));
-      const worst = total<=groupUrgent ? 'urgent' : total<=groupLow ? 'low' : 'ok';
+      const ginfo = groupInfo(group);
+      const worst = ginfo.status;
       const first = group[0];
       const thumb = '';
       const idsCsv = group.map(i=>i.id).join(',');
       return `<div class="item-row" onclick="openItemGroupModal('${idsCsv}')">
         <div class="item-left">${thumb}<span class="status-dot ${statusDotClass(worst)}"></span>
-          <div><p class="item-name">${first.name}</p><p class="item-meta">${group.length} locations · ${total} ${first.unit} total${groupOpenedTag(group)}</p></div>
+          <div><p class="item-name">${first.name}</p><p class="item-meta">${group.length} locations · ${ginfo.text} total${groupOpenedTag(group)}</p></div>
         </div>
         <span class="badge ${statusBadgeClass(worst)}">${statusLabel(worst)}</span>
       </div>`;
@@ -4086,6 +4115,7 @@ function renderModal(){
   if(ui.modal.type==='sales-request') return renderSalesRequestModal();
   if(ui.modal.type==='loy-settings') return renderLoySettingsModal();
   if(ui.modal.type==='loy-range') return renderLoyRangeModal();
+  if(ui.modal.type==='cash-add') return renderCashAddModal();
   if(ui.modal.type==='confirm-dialog') return renderConfirmModal();
   if(ui.modal.type==='reset-password-form') return renderResetPasswordModal();
   if(ui.modal.type==='reset-all-data-confirm') return renderResetAllDataModal();
@@ -4367,7 +4397,7 @@ function renderItemQtyModal(){
 function renderItemGroupModal(){
   const items = ui.modal.itemIds.map(id=>DB.items.find(i=>i.id===id)).filter(Boolean);
   if(!items.length) return '';
-  const total = Math.round(items.reduce((sum,i)=>sum+i.qty,0)*100)/100;
+  const ginfo = groupInfo(items);
   const first = items[0];
   const openedSummary = groupOpenedTag(items).replace(/^<br>/,'').replace(/<br>/g,' · ');
   const rows = items.map(i=>{
@@ -4376,15 +4406,17 @@ function renderItemGroupModal(){
     const s = itemStatus(i);
     return `<div class="item-row" onclick="closeModal();openItemModal('${i.id}');">
       <div class="item-left"><span class="status-dot ${statusDotClass(s)}"></span>
-        <div><p class="item-name">${loc?loc.name:''}${sub?' · '+sub.name:''}</p><p class="item-meta">${i.qty} ${i.unit}${openedTag(i)}</p></div>
+        <div><p class="item-name">${loc?loc.name:''}${sub?' · '+sub.name:''}</p><p class="item-meta">${i.qty} ${escHtml(i.unit)}${(ginfo.converted && !unitEq(i.unit,ginfo.unit)) ? ' (= '+(Math.round(i.qty*unitFactorToMain(i,ginfo.unit)*100)/100)+' '+escHtml(ginfo.unit)+')' : ''}${openedTag(i)}</p></div>
       </div>
       <span class="badge ${statusBadgeClass(s)}">${statusLabel(s)}</span>
     </div>`;
   }).join('');
+  const needConv = !ginfo.converted;
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title" style="text-align:center;margin-bottom:2px;">${first.name}</p>
-      <p style="text-align:center;font-size:26px;font-weight:700;margin:4px 0;">${total} ${first.unit}</p>
+      <p style="text-align:center;font-size:26px;font-weight:700;margin:4px 0;">${ginfo.text}</p>
+      ${needConv?`<p style="text-align:center;font-size:11px;color:var(--urgent);margin:0 0 6px;">Different units. ${isMgr(currentUser())?'Open an item and tap Edit item details to set how they convert.':'Ask management to set how these convert.'}</p>`:''}
       <p style="text-align:center;font-size:12px;color:var(--text-muted);margin:0 0 14px;">Total across ${items.length} locations${openedSummary?' · '+openedSummary:''}</p>
       <div class="card" style="padding:6px 12px;">${rows}</div>
       <button type="button" class="btn btn-secondary" style="margin-top:14px;" onclick="closeModal()">Close</button>
@@ -4424,6 +4456,13 @@ function renderItemFormModal(){
       ${isMgr(u) ? `<div class="field"><label>Delivered as (optional)</label>
         <div style="display:flex;gap:6px;align-items:center;font-size:13px;"><span>1</span><input id="it-dunit" value="${escHtml(d.deliveryUnit||'')}" placeholder="bottle" maxlength="20" style="flex:1;min-width:0;" /><span>=</span><input id="it-dfactor" type="number" min="0" step="any" value="${d.deliveryFactor||''}" placeholder="1000" style="width:84px;" /><span>${escHtml(d.unit||'')}</span></div>
         <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">For a delivery counted differently from your stock. Example: counted in ml, delivered in bottles, 1 bottle = 1000 ml. Staff type bottles and the app adds the ml.</p></div>` : ''}
+      ${(isMgr(u) && (d.linkFactor || DB.items.some(x=>x.id!==ui.modal.itemId && linkKey(x)===linkKey({name:d.name}) && !unitEq(x.unit,d.unit)))) ? (()=>{
+        const other = DB.items.find(x=>x.id!==ui.modal.itemId && linkKey(x)===linkKey({name:d.name}) && !unitEq(x.unit,d.unit));
+        const lu = d.linkUnit || (other ? (other.linkUnit||other.unit) : '');
+        return `<div class="field"><label>Same item in another unit${other?' (also counted in '+escHtml(other.unit)+')':''}</label>
+        <div style="display:flex;gap:6px;align-items:center;font-size:13px;"><span>1 ${escHtml(d.unit||'')} =</span><input id="it-lfactor" type="number" min="0" step="any" value="${d.linkFactor||''}" placeholder="50" style="width:84px;" /><input id="it-lunit" value="${escHtml(lu)}" placeholder="pcs" maxlength="20" style="flex:1;min-width:0;" /></div>
+        <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">Items with the same name are linked. Set this once so totals and alerts add up in one unit. Example: 1 pack = 50 pcs. Staff keep counting in their own unit.</p></div>`;
+      })() : ''}
       ${isMgr(u) ? `
       <div style="display:flex;gap:8px;">
         <div class="field" style="flex:1;"><label>Low stock reminder</label><input id="it-low" type="number" step="0.1" value="${d.low}" /></div>
@@ -4783,16 +4822,14 @@ function renderMorningPriority(){
           </div>
         </div>`;
       }
-      const total = Math.round(group.reduce((sum,i)=>sum+i.qty,0)*100)/100;
-      const groupLow = Math.max(...group.map(i=>i.low||0));
-      const groupUrgent = Math.max(...group.map(i=>i.urgent||0));
-      const worst = total<=groupUrgent ? 'urgent' : total<=groupLow ? 'low' : 'ok';
+      const ginfo = groupInfo(group);
+      const worst = ginfo.status;
       const first = group[0];
       const thumb = '';
       const idsCsv = group.map(i=>i.id).join(',');
       return `<div class="item-row" onclick="openItemGroupModal('${idsCsv}')">
         <div class="item-left">${thumb}<span class="status-dot ${statusDotClass(worst)}"></span>
-          <div><p class="item-name">${first.name}</p><p class="item-meta">${group.length} locations · ${total} ${first.unit} total${groupOpenedTag(group)}</p></div>
+          <div><p class="item-name">${first.name}</p><p class="item-meta">${group.length} locations · ${ginfo.text} total${groupOpenedTag(group)}</p></div>
         </div>
         <div style="display:flex;align-items:center;">
           <span class="badge ${statusBadgeClass(worst)}">${statusLabel(worst)}</span>
@@ -4991,11 +5028,13 @@ function expensesTotal(r){ return r.expenses.reduce((s,e)=>s+e.amount,0); }
 function drawerExpensesTotal(r){ return r.expenses.filter(e=>!e.noDrawer).reduce((s,e)=>s+e.amount-(e.otherAmt||0),0); }
 function cashCheckOf(r){
   if(r.tallyCash==null) return null;
-  const expected = (r.cashFunds||0) + r.tallyCash - drawerExpensesTotal(r);
+  const expected = (r.cashFunds||0) + cashAddsTotal(r) + r.tallyCash - drawerExpensesTotal(r);
   const counted = cashDrawerTotal(r);
   return {expected, counted, diff: Math.round((counted - expected)*100)/100};
 }
-function cashSalesOf(r){ return cashDrawerTotal(r) - (r.cashFunds||0) + drawerExpensesTotal(r); }
+function cashAddsOf(r){ return Array.isArray(r.cashAdds) ? r.cashAdds : []; }
+function cashAddsTotal(r){ return cashAddsOf(r).reduce((s,a)=>s+(a.amount||0),0); }
+function cashSalesOf(r){ return cashDrawerTotal(r) - (r.cashFunds||0) - cashAddsTotal(r) + drawerExpensesTotal(r); }
 function cashDrawerTotal(r){ return CASH_DENOMS.reduce((s,d)=>s+d*(r.cashDrawer[d]||0),0); }
 function cashFundsBreakdownTotal(r){ return CASH_DENOMS.reduce((s,d)=>s+d*(r.cashFundsBreakdown[d]||0),0); }
 function onlineSalesTotal(r){ return r.online.reduce((s,e)=>s+e.amount,0); }
@@ -5286,12 +5325,16 @@ function renderSalesReport(){
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(onlineSalesTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
     </div>
     <div class="team-row">
-      <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Closing cash drawer − opening cash funds + daily expenses</p></div>
+      <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Closing cash drawer − opening cash funds${cashAddsTotal(r)?' − added funds':''} + daily expenses</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashSales)}</span></div>
     </div>
     <div class="team-row" onclick="openMorningCashCountScreen(true)">
       <div><p style="font-size:13px;font-weight:600;margin:0;">🌅 Opening Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Starting cash in drawer</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(r.cashFunds)}</span><span style="color:var(--text-muted);">›</span></div>
+    </div>
+    <div class="team-row" onclick="openCashAddModal()">
+      <div><p style="font-size:13px;font-weight:600;margin:0;">➕ Added Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${cashAddsOf(r).length?cashAddsOf(r).length+' added during the day':'Cash added to the drawer during the day'}</p></div>
+      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashAddsTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
     </div>`;
 
   const submitReportBtn = (editable && !owner) ? `<button class="btn" style="margin-top:14px;background:#2F8F4E;" onclick="submitSalesReport()">✅ Submit Daily Sales Report</button>` : '';
@@ -5314,6 +5357,7 @@ function renderSalesReport(){
       <p style="margin:0;font-size:24px;font-weight:700;color:var(--accent);">${peso(totalSales)}</p>
       <p style="margin:6px 0 0;font-size:11px;color:var(--text-muted);">Cash sales ${peso(cashSales)} + Online ${peso(onlineSalesTotal(r))}</p>
     </div>
+    ${envelopeCardHtml(r)}
     <div class="card" style="padding:6px 16px;">${rows}</div>
     ${isOwner(u) ? renderLoyCard(r, date) : ''}
     ${!editable && !r.reportLocked && owner ? `<p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:14px;">Tap Edit to change this report.</p>` : ''}
@@ -5322,6 +5366,100 @@ function renderSalesReport(){
   </div>`;
 }
 
+function pettyCashTarget(){ const t = Number(DB.settings.pettyCashTarget); return t>0 ? t : 5000; }
+function cashEnvelopeOf(r){ return Math.max(0, cashDrawerTotal(r) - pettyCashTarget()); }
+function editPettyCashTarget(){
+  if(!isOwner(currentUser())) return;
+  const v = prompt('Petty cash to keep in the drawer for tomorrow (₱)', pettyCashTarget());
+  if(v===null) return;
+  const n = Math.round(Number(String(v).replace(/[^0-9.]/g,'')));
+  if(!(n>0)){ showToast('Enter an amount'); return; }
+  DB.settings.pettyCashTarget = n;
+  persist(['settings']);
+  logActivity(`set the petty cash target to ${peso(n)}`);
+  render();
+}
+function envelopeCardHtml(r){
+  const t = pettyCashTarget();
+  return `<div class="card" style="margin-bottom:14px;border-color:var(--accent);">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <p style="margin:0;font-size:12px;font-weight:600;color:var(--text-muted);">✉️ CASH ENVELOPE</p>
+      <p style="margin:0;font-size:20px;font-weight:700;">${peso(cashEnvelopeOf(r))}</p>
+    </div>
+    <p style="margin:4px 0 0;font-size:11px;color:var(--text-muted);">Closing cash drawer − ${peso(t)}. Keep ${peso(t)} in the drawer for tomorrow.${isOwner(currentUser())?` <a href="#" onclick="editPettyCashTarget();return false;" style="color:var(--accent);">Change</a>`:''}</p>
+  </div>`;
+}
+
+/* ---------- cash funds added during the day ---------- */
+function canAddCash(date){
+  const u = currentUser(); if(!u) return false;
+  if(isOwner(u)) return true;
+  const r = findSalesReport(date);
+  return !(r && r.reportLocked);
+}
+function openCashAddModal(){
+  ensureSalesReport(ui.salesReportDate);
+  ui.modal = {type:'cash-add'}; render();
+}
+function renderCashAddModal(){
+  const date = ui.salesReportDate;
+  const r = ensureSalesReport(date);
+  const u = currentUser();
+  const can = canAddCash(date);
+  const list = cashAddsOf(r).map(a=>{
+    const mine = isOwner(u) || (a.by===u.name && !r.reportLocked);
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+      <div style="min-width:0;"><p style="margin:0;font-size:13px;font-weight:600;">${peso(a.amount)}${a.from?' · from '+escHtml(a.from):''}</p>
+      <p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${a.note?escHtml(a.note)+' · ':''}${escHtml(a.by||'')} ${new Date(a.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p></div>
+      ${mine?`<button type="button" aria-label="Remove" onclick="removeCashAdd('${a.id}')" style="background:none;border:none;font-size:20px;color:var(--text-muted);cursor:pointer;">×</button>`:''}
+    </div>`;
+  }).join('');
+  const fld = 'width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;padding:10px;background:var(--surface);font-size:14px;';
+  const form = can ? `
+    <p style="margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--text-muted);">ADD CASH TO THE DRAWER</p>
+    <div class="field"><label>Amount</label><input id="ca-amt" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 2000" style="${fld}" /></div>
+    <div class="field"><label>Where did it come from?</label><input id="ca-from" maxlength="40" placeholder="e.g. Previous envelope, Owner" style="${fld}" /></div>
+    <div class="field"><label>Note (optional)</label><input id="ca-note" maxlength="60" placeholder="e.g. Change for the afternoon" style="${fld}" /></div>
+    <button type="button" class="btn" onclick="saveCashAdd()">Add cash funds</button>` :
+    `<p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:12px;">This report is submitted. Ask management to add cash funds.</p>`;
+  return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal-sheet">
+      <p class="modal-title" style="margin-bottom:2px;">Added Cash Funds</p>
+      <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px;">Cash put in the drawer after the opening count. It is not counted as sales.</p>
+      <p style="font-size:20px;font-weight:700;margin:6px 0;">${peso(cashAddsTotal(r))}</p>
+      ${list}
+      ${form}
+      <button type="button" class="btn btn-secondary" style="margin-top:10px;" onclick="closeModal()">Close</button>
+    </div>
+  </div>`;
+}
+function saveCashAdd(){
+  const date = ui.salesReportDate;
+  if(!canAddCash(date)) return;
+  const amount = Math.round((parseFloat(document.getElementById('ca-amt').value)||0)*100)/100;
+  const from = (document.getElementById('ca-from').value||'').trim();
+  const note = (document.getElementById('ca-note').value||'').trim();
+  if(!(amount>0)){ showToast('Enter the amount'); return; }
+  if(!from){ showToast('Say where the cash came from'); return; }
+  const r = ensureSalesReport(date);
+  if(!Array.isArray(r.cashAdds)) r.cashAdds = [];
+  const u = currentUser();
+  r.cashAdds.push({id:uid('ca'), amount, from, note, by:u.name, ts:Date.now()});
+  persist(['salesReports']);
+  logActivity(`added ${peso(amount)} cash funds to the drawer for ${date} (from ${from})`);
+  showToast('Cash funds added');
+  render();
+}
+function removeCashAdd(id){
+  const r = ensureSalesReport(ui.salesReportDate);
+  const a = cashAddsOf(r).find(x=>x.id===id); if(!a) return;
+  const u = currentUser();
+  if(!(isOwner(u) || (a.by===u.name && !r.reportLocked))) return;
+  r.cashAdds = r.cashAdds.filter(x=>x.id!==id);
+  persist(['salesReports']);
+  logActivity(`removed ${peso(a.amount)} added cash funds for ${ui.salesReportDate}`);
+  render();
+}
 function renderCashCheckCard(r){
   const c = cashCheckOf(r);
   if(!c) return `<div class="card" style="margin-top:12px;"><p style="margin:0;font-size:12px;font-weight:600;color:var(--text-muted);">CASH CHECK (ONLY YOU SEE THIS)</p><p style="margin:6px 0 0;font-size:12px;color:var(--text-muted);">The cash sales tally has not been entered for this day yet.</p></div>`;
@@ -5547,16 +5685,16 @@ function downloadSalesReportRangeCSV(){
   const reports = DB.salesReports.filter(r=>r.date>=from && r.date<=to).sort((a,b)=>a.date.localeCompare(b.date));
   if(!reports.length){ showToast('No sales reports in that date range'); return; }
   const rows = [];
-  let gCashFunds=0, gDrawer=0, gExpenses=0, gOnline=0, gCashSales=0, gTotal=0;
+  let gCashFunds=0, gAdds=0, gDrawer=0, gExpenses=0, gOnline=0, gCashSales=0, gTotal=0;
   reports.forEach(r=>{
     const cashSales = cashSalesOf(r);
     const total = cashSales + onlineSalesTotal(r);
     const cc = cashCheckOf(r);
-    rows.push([r.date, r.cashFunds||0, cashDrawerTotal(r), expensesTotal(r), onlineSalesTotal(r), cashSales, total, r.tallyCash!=null?r.tallyCash:'', cc?cc.expected:'', cc?cc.diff:'', r.weather?wxLabel(r.weather.c,r.weather.mm).t:'', r.weather?r.weather.mm:'']);
-    gCashFunds += r.cashFunds||0; gDrawer += cashDrawerTotal(r); gExpenses += expensesTotal(r); gOnline += onlineSalesTotal(r); gCashSales += cashSales; gTotal += total;
+    rows.push([r.date, r.cashFunds||0, cashAddsTotal(r), cashDrawerTotal(r), expensesTotal(r), onlineSalesTotal(r), cashSales, total, r.tallyCash!=null?r.tallyCash:'', cc?cc.expected:'', cc?cc.diff:'', r.weather?wxLabel(r.weather.c,r.weather.mm).t:'', r.weather?r.weather.mm:'']);
+    gCashFunds += r.cashFunds||0; gAdds += cashAddsTotal(r); gDrawer += cashDrawerTotal(r); gExpenses += expensesTotal(r); gOnline += onlineSalesTotal(r); gCashSales += cashSales; gTotal += total;
   });
-  rows.push(['TOTAL', gCashFunds, gDrawer, gExpenses, gOnline, gCashSales, gTotal, '', '', '', '', '']);
-  downloadCSV(`sales-report-${from}_to_${to}.csv`, ['Date','Cash Funds','Cash Drawer Total','Expenses Total','Online Sales Total','Cash Sales','Total Sales','Cash sales tally','Expected in drawer','Difference (counted - expected)','Weather','Rain (mm, 9AM-midnight)'], rows);
+  rows.push(['TOTAL', gCashFunds, gAdds, gDrawer, gExpenses, gOnline, gCashSales, gTotal, '', '', '', '', '']);
+  downloadCSV(`sales-report-${from}_to_${to}.csv`, ['Date','Cash Funds','Added Cash Funds','Cash Drawer Total','Expenses Total','Online Sales Total','Cash Sales','Total Sales','Cash sales tally','Expected in drawer','Difference (counted - expected)','Weather','Rain (mm, 9AM-midnight)'], rows);
   closeModal();
 }
 
@@ -5580,7 +5718,7 @@ function submitSalesReport(){
     r.reportLockedBy = u.name;
     r.reportLockedAt = Date.now();
     persist(['salesReports']);
-    logActivity(`submitted the final daily sales report for ${date} (${peso((cashDrawerTotal(r)-(r.cashFunds||0)+expensesTotal(r))+onlineSalesTotal(r))})`);
+    logActivity(`submitted the final daily sales report for ${date} (${peso(cashSalesOf(r)+onlineSalesTotal(r))})`);
     showToast('Daily sales report submitted');
   });
 }
@@ -6392,9 +6530,9 @@ function renderSalesTrends(){
   const to = dateStr(new Date());
   const from30 = addDays(to, -29);
   const dayReports = DB.salesReports.filter(r=>r.date>=from30 && r.date<=to).sort((a,b)=>a.date.localeCompare(b.date));
-  const maxTotal = Math.max(1, ...dayReports.map(r=>(cashDrawerTotal(r)-(r.cashFunds||0)+expensesTotal(r))+onlineSalesTotal(r)));
+  const maxTotal = Math.max(1, ...dayReports.map(r=>cashSalesOf(r)+onlineSalesTotal(r)));
   const bars = dayReports.map(r=>{
-    const total = (cashDrawerTotal(r)-(r.cashFunds||0)+expensesTotal(r))+onlineSalesTotal(r);
+    const total = cashSalesOf(r)+onlineSalesTotal(r);
     const pct = Math.max(4, Math.round((total/maxTotal)*100));
     const dLabel = new Date(r.date+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'});
     return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">

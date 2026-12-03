@@ -5787,10 +5787,10 @@ function renderExpenseEditModal(){
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title">Edit expense</p>
-      ${fromDl?`<p style="font-size:12px;color:var(--text-muted);margin:-8px 0 12px;">This came from a delivery. You can change the category here. To change the amount, a Team Leader can edit the delivery.</p>`:''}
+      ${fromDl?`<p style="font-size:12px;color:var(--text-muted);margin:-8px 0 12px;">This came from a delivery. If the amount was typed wrong, fix it here. The delivery record is corrected too.</p>`:''}
       <div class="field"><label>What was it for?</label><input id="exe-desc" value="${escHtml(e.desc)}" ${fromDl?'disabled':''} /></div>
       <div class="field"><label>Category</label><select id="exe-cat">${opts}</select></div>
-      <div class="field"><label>Amount</label><input id="exe-amount" type="number" step="0.01" value="${e.amount}" ${fromDl?'disabled':''} /></div>
+      <div class="field"><label>Amount</label><input id="exe-amount" type="number" step="0.01" value="${e.amount}" /></div>
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
         <button type="button" class="btn" onclick="saveExpenseEdit()">Save</button>
@@ -5811,8 +5811,25 @@ function saveExpenseEdit(){
     e.desc = desc; e.amount = amount; if(e.otherAmt && e.otherAmt>=amount) e.otherAmt = Math.max(0, amount-0.01);
   } else {
     const dl = DB.deliveries.find(x=>x.id===e.deliveryId);
-    if(dl){ dl.expenseType = cat; persist(['deliveries']); }
+    const amount = Math.round((parseFloat(document.getElementById('exe-amount').value)||0)*100)/100;
+    if(amount<=0){ showToast('Enter an amount'); return; }
+    const old = e.amount;
+    if(dl){
+      dl.expenseType = cat;
+      if(amount!==old){
+        dl.paid = amount;
+        if(dl.paidFrom==='split' && (dl.paidOther||0)>=amount) dl.paidOther = Math.max(0, Math.round((amount-0.01)*100)/100);
+        dl.editedBy = currentUser().name; dl.editedAt = Date.now();
+      }
+      persist(['deliveries']);
+    }
+    if(amount!==old){
+      e.amount = amount;
+      if(e.otherAmt && e.otherAmt>=amount) e.otherAmt = Math.max(0, Math.round((amount-0.01)*100)/100);
+      logActivity(`corrected the delivery expense "${e.desc}" from ${peso(old)} to ${peso(amount)}`);
+    }
   }
+  stampOwnerSalesEdit();
   e.cat = cat;
   persist(['salesReports']);
   logActivity(`edited expense "${e.desc}" in daily sales report`);
@@ -6735,9 +6752,8 @@ function syncRecvDraft(){
   if(!d) return;
   const g = id => document.getElementById(id);
   if(g('rv-receipt')) d.receipt = g('rv-receipt').value;
-  if(g('rv-paid')) d.paid = g('rv-paid').value;
   if(g('rv-exptype')) d.expenseType = g('rv-exptype').value;
-  if(g('rv-from')){ d.paidFrom = g('rv-from').value; d.paidOther = g('rv-otheramt') ? g('rv-otheramt').value : ''; d.otherSource = g('rv-src') ? g('rv-src').value : ''; }
+  if(g('rv-cash')){ d.cashAmt = g('rv-cash').value; d.otherAmtDraft = g('rv-otheramt') ? g('rv-otheramt').value : ''; d.otherSource = g('rv-src') ? g('rv-src').value : ''; }
   d.rows.forEach((r,i)=>{
     if(r.empty) return;
     if(g('rv-qty-'+i)) r.qty = g('rv-qty-'+i).value;
@@ -6789,31 +6805,41 @@ function paySourceNames(){
   DB.deliveries.forEach(d=>{ if(d.otherSource) used.add(d.otherSource); });
   return [...new Set(['Tip box', "Owner's money", 'GCash / Bank', ...used])];
 }
-function payFieldsHtml(p, st){
+function payFieldInit(st){
   st = st || {};
-  const from = (st.paidFrom==='other' || st.paidFrom==='split') ? st.paidFrom : 'drawer';
-  const opt = (v,l)=>`<option value="${v}" ${from===v?'selected':''}>${l}</option>`;
-  return `<div class="field"><label>Paid from</label><select id="${p}-from" style="${SEL_STYLE}" onchange="payToggle('${p}')">${opt('drawer','Cash drawer')}${opt('other','Other (not the cash drawer)')}${opt('split','Split: cash drawer + other')}</select></div>
-  <div id="${p}-extra" style="display:${from==='drawer'?'none':'block'};">
-    <div class="field" id="${p}-amtwrap" style="display:${from==='split'?'block':'none'};"><label>Amount from the other source (pesos)</label><input id="${p}-otheramt" type="number" min="0" step="any" value="${st.paidOther?escHtml(String(st.paidOther)):''}" placeholder="0.00" /><p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">The rest of the amount paid comes from the cash drawer.</p></div>
-    <div class="field"><label>Other money was taken from</label><input id="${p}-src" list="${p}-srcs" value="${escHtml(st.otherSource||'')}" placeholder="e.g. Tip box" maxlength="40" autocomplete="off" /><datalist id="${p}-srcs">${paySourceNames().map(n=>`<option value="${escHtml(n)}"></option>`).join('')}</datalist></div>
-  </div>`;
+  if(st.cashAmt!=null || st.otherAmtDraft!=null) return {cash:st.cashAmt||'', other:st.otherAmtDraft||'', src:st.otherSource||''};
+  const paid = parseFloat(st.paid)||0;
+  if(!(paid>0)) return {cash:'', other:'', src:st.otherSource||''};
+  if(st.paidFrom==='other') return {cash:'', other:String(paid), src:st.otherSource||''};
+  if(st.paidFrom==='split'){ const o = st.paidOther||0; return {cash:String(Math.round((paid-o)*100)/100), other:String(o), src:st.otherSource||''}; }
+  return {cash:String(paid), other:'', src:''};
 }
-function payToggle(p){
-  const v = document.getElementById(p+'-from').value;
-  document.getElementById(p+'-extra').style.display = v==='drawer' ? 'none' : 'block';
-  document.getElementById(p+'-amtwrap').style.display = v==='split' ? 'block' : 'none';
+function payFieldsHtml(p, st){
+  const v = payFieldInit(st);
+  const tot = Math.round(((parseFloat(v.cash)||0)+(parseFloat(v.other)||0))*100)/100;
+  const inp = 'width:100%;box-sizing:border-box;';
+  return `<div class="field"><label>Paid from the cash drawer (pesos)</label><input id="${p}-cash" type="number" min="0" step="any" inputmode="decimal" value="${escHtml(v.cash)}" placeholder="0.00" oninput="payCalc('${p}')" style="${inp}" /></div>
+  <div class="field"><label>Paid from others (pesos)</label><input id="${p}-otheramt" type="number" min="0" step="any" inputmode="decimal" value="${escHtml(v.other)}" placeholder="0.00" oninput="payCalc('${p}')" style="${inp}" /></div>
+  <div class="field" id="${p}-srcwrap" style="display:${(parseFloat(v.other)||0)>0?'block':'none'};"><label>Where did the other money come from?</label><input id="${p}-src" list="${p}-srcs" value="${escHtml(v.src)}" placeholder="e.g. Tip box" maxlength="40" autocomplete="off" style="${inp}" /><datalist id="${p}-srcs">${paySourceNames().map(n=>`<option value="${escHtml(n)}"></option>`).join('')}</datalist></div>
+  <div class="field"><label>Total amount paid</label><div id="${p}-total" style="font-size:20px;font-weight:700;padding:6px 2px;">${peso(tot)}</div><p style="font-size:11px;color:var(--text-muted);margin:0;">Added up automatically. This amount goes to today's Daily Expenses.</p></div>`;
 }
-function payRead(p, total){
+function payCalc(p){
   const g = id=>document.getElementById(id);
-  const from = g(p+'-from').value;
-  if(from==='drawer') return {paidFrom:'drawer', paidOther:0, otherSource:''};
-  const src = g(p+'-src').value.trim().slice(0,40);
-  if(!src){ showToast('Type where the other money was taken from'); return null; }
-  if(from==='other') return {paidFrom:'other', paidOther:total, otherSource:src};
+  const c = parseFloat(g(p+'-cash').value)||0, o = parseFloat(g(p+'-otheramt').value)||0;
+  g(p+'-total').textContent = peso(Math.round((c+o)*100)/100);
+  g(p+'-srcwrap').style.display = o>0 ? 'block' : 'none';
+}
+function payRead(p){
+  const g = id=>document.getElementById(id);
+  const cash = Math.round((parseFloat(g(p+'-cash').value)||0)*100)/100;
   const other = Math.round((parseFloat(g(p+'-otheramt').value)||0)*100)/100;
-  if(!(other>0) || !(other<total)){ showToast('The other amount must be more than 0 and less than the amount paid'); return null; }
-  return {paidFrom:'split', paidOther:other, otherSource:src};
+  if(cash<0 || other<0){ showToast('Check the amounts'); return null; }
+  const total = Math.round((cash+other)*100)/100;
+  const src = g(p+'-src') ? g(p+'-src').value.trim().slice(0,40) : '';
+  if(other>0 && !src){ showToast('Type where the other money came from'); return null; }
+  if(other>0 && cash>0) return {total, paidFrom:'split', paidOther:other, otherSource:src};
+  if(other>0) return {total, paidFrom:'other', paidOther:total, otherSource:src};
+  return {total, paidFrom:'drawer', paidOther:0, otherSource:''};
 }
 function payNote(e){
   const src = e.otherSrc || 'another source';
@@ -6868,13 +6894,14 @@ function syncDeliveryExpense(d){
   const existing = r ? r.expenses.find(e=>e.deliveryId===d.id) : null;
   if(!(d.paid>0)){
     if(!existing) return 'none';
-    if(r.reportLocked) return 'locked';
+    if(r.reportLocked && !isOwner(currentUser())) return 'locked';
     r.expenses = r.expenses.filter(e=>e.deliveryId!==d.id);
     d.expenseLinked = false;
     persist(['salesReports']);
     return 'ok';
   }
-  if(r && r.reportLocked) return 'locked';
+  if(r && r.reportLocked && !isOwner(currentUser())) return 'locked';
+  if(r && r.reportLocked){ r.lastEditedBy = currentUser().name; r.lastEditedAt = Date.now(); }
   if(!r) r = ensureSalesReport(date);
   const desc = 'Delivery: ' + d.supplier + (d.receipt ? ' (' + d.receipt + ')' : '');
   const exp = existing || {id:uid('exp'), deliveryId:d.id};
@@ -6959,10 +6986,9 @@ function renderReceiveDelivery(){
         ${d.supplier!=='__other__' ? `<div style="margin-top:8px;">${ui.recvAllItems ? `<button type="button" class="link-btn" onclick="rvHideAllItems()">Back to ${escHtml(supplierLabel)} items only</button>` : `<button type="button" class="link-btn" onclick="rvShowAllItems()">Item from another supplier? Search all items</button>`}</div>` : ''}
       </div>
       <div class="field" style="margin-top:14px;"><label>Delivery receipt no. (optional)</label><input id="rv-receipt" value="${escHtml(d.receipt)}" placeholder="e.g. DR 4821" /></div>
-      <div class="field"><label>Amount paid, in pesos (optional)</label><input id="rv-paid" type="number" min="0" step="any" value="${escHtml(d.paid)}" placeholder="0.00" /></div>
       <div class="field"><label>Expense type</label><select id="rv-exptype" style="${SEL_STYLE}">${expenseTypeOptions(d.expenseType||'Supplies')}</select></div>
+      <p style="font-size:12px;font-weight:600;color:var(--text-muted);margin:4px 0 8px;">PAYMENT (OPTIONAL)</p>
       ${payFieldsHtml('rv', d)}
-      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">If an amount is entered, it is added to today's Daily Expenses.</p>
       <button class="btn" onclick="saveDelivery()">Save delivery</button>` : ''}
     ${renderTodayDeliveriesBlock()}
   </div>`;
@@ -6986,15 +7012,8 @@ function saveDelivery(){
     picked.push({item, q:Math.round(q*fac*100)/100, recvQty:Math.round(q*100)/100, recvUnit:(fac!==1||r.dunit)?r.dunit:''});
   }
   if(!picked.length){ showToast('Enter how much arrived for at least one item'); return; }
-  const paidRaw = String(d.paid||'').trim();
-  let paid = null;
-  if(paidRaw!==''){
-    paid = parseFloat(paidRaw);
-    if(isNaN(paid) || paid<0){ showToast('Check the amount paid'); return; }
-    paid = Math.round(paid*100)/100;
-  }
-  let pay = {paidFrom:'drawer', paidOther:0, otherSource:''};
-  if(paid>0){ pay = payRead('rv', paid); if(!pay) return; }
+  const pay = payRead('rv'); if(!pay) return;
+  const paid = pay.total>0 ? pay.total : null;
   const lines = picked.map(({item,q,recvQty,recvUnit})=>{
     const before = item.qty;
     item.qty = Math.round((item.qty + q)*100)/100;
@@ -7067,9 +7086,7 @@ function renderLogExpense(){
     <div class="field"><label>What was it for?</label><input id="lx-desc" placeholder="e.g. Gas refill, aircon repair" /></div>
     <div class="field"><label>Category</label><select id="lx-cat" style="${SEL_STYLE}">${opts}</select></div>
     ${expenseCatsLink()}
-    <div class="field"><label>Amount</label><input id="lx-amount" type="number" min="0" step="0.01" placeholder="0.00" /></div>
     ${payFieldsHtml('lx', {})}
-    <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">This is added to today's Daily Expenses.</p>
     <button class="btn" onclick="saveLoggedExpense()">Save expense</button>`;
   } else {
     const pending = req && req.status==='pending';
@@ -7087,13 +7104,13 @@ function saveLoggedExpense(){
   if(!canLogExpense(date)){ showToast('The report is locked'); render(); return; }
   const desc = document.getElementById('lx-desc').value.trim();
   const cat = document.getElementById('lx-cat').value;
-  const amount = Math.round((parseFloat(document.getElementById('lx-amount').value)||0)*100)/100;
+  const pay = payRead('lx'); if(!pay) return;
+  const amount = pay.total;
   if(!desc){ showToast('Describe the expense'); return; }
-  if(amount<=0){ showToast('Enter an amount'); return; }
+  if(amount<=0){ showToast('Enter the amount paid'); return; }
   const r = ensureSalesReport(date);
   const u = currentUser();
   const e = {id:uid('exp'), desc, cat, amount, addedBy:u.name, ts:Date.now()};
-  const pay = payRead('lx', amount); if(!pay) return;
   if(pay.paidFrom==='other') e.noDrawer = true;
   if(pay.paidFrom==='split') e.otherAmt = pay.otherSource ? pay.paidOther : 0;
   if(pay.paidFrom!=='drawer') e.otherSrc = pay.otherSource;
@@ -7217,7 +7234,6 @@ function renderDeliveryEditModal(){
       <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 12px;">${escHtml(d.supplier)}. Changing an amount also corrects the inventory count.</p>
       ${lines}
       <div class="field"><label>Delivery receipt no.</label><input id="de-receipt" value="${escHtml(d.receipt||'')}" /></div>
-      <div class="field"><label>Amount paid, in pesos</label><input id="de-paid" type="number" min="0" step="any" value="${d.paid!=null?d.paid:''}" /></div>
       <div class="field"><label>Expense type</label><select id="de-exptype" style="${SEL_STYLE}">${expenseTypeOptions(d.expenseType||'Supplies')}</select></div>
       ${payFieldsHtml('de', d)}
       <div class="modal-row-actions">
@@ -7240,13 +7256,8 @@ function saveDeliveryEdit(){
     if(isNaN(q) || q<0){ showToast('Check the amount for ' + d.lines[i].name); return; }
     newQtys.push(Math.round(q*100)/100);
   }
-  const paidRaw = g('de-paid').value.trim();
-  let paid = null;
-  if(paidRaw!==''){
-    paid = parseFloat(paidRaw);
-    if(isNaN(paid) || paid<0){ showToast('Check the amount paid'); return; }
-    paid = Math.round(paid*100)/100;
-  }
+  const pay = payRead('de'); if(!pay) return;
+  const paid = pay.total>0 ? pay.total : (d.paid!=null ? 0 : null);
   d.lines.forEach((l,i)=>{
     const diff = Math.round((newQtys[i] - l.qty)*100)/100;
     if(diff!==0){
@@ -7259,8 +7270,6 @@ function saveDeliveryEdit(){
   d.receipt = g('de-receipt').value.trim().slice(0,40);
   d.paid = paid;
   d.expenseType = g('de-exptype').value;
-  let pay = {paidFrom:'drawer', paidOther:0, otherSource:''};
-  if(paid>0){ pay = payRead('de', paid); if(!pay) return; }
   d.paidFrom = pay.paidFrom; d.paidOther = pay.paidOther; d.otherSource = pay.otherSource;
   d.editedBy = u.name;
   d.editedAt = Date.now();

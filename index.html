@@ -2286,10 +2286,10 @@ function prepInit(d){
 
 /* ---------- Release stage (weekly rollout) ---------- */
 const STAGE_INFO = [
-  {w:1, text:'Time in/out · schedule · events · wastage'},
-  {w:2, text:'Daily tasks · opening cash · sales · receiving'},
-  {w:3, text:'In-house prep · fresh produce · morning priority'},
-  {w:4, text:'Full inventory · ordering'}
+  {w:1, text:'Time in/out · schedule · events · wastage · daily tasks'},
+  {w:2, text:'Opening cash · sales · receiving'},
+  {w:3, text:'In-house prep · fresh produce · morning priority · ordering'},
+  {w:4, text:'Full app · inventory · oil log'}
 ];
 function releaseStage(){ const n = parseInt(DB.settings.releaseStage); return (n>=1 && n<=4) ? n : 4; }
 function featLocked(week, u){ return !isOwner(u) && releaseStage() < week; }
@@ -3298,8 +3298,8 @@ function renderHome(){
     ${gb(3, '🥬 Fresh Produce Needs &amp; Quality Check', 'openFreshProduceScreen()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(3, '🌅 Morning Priority Inventory', 'openMorningPriorityScreen()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(4, '📦 Full Inventory (Per Area)', "setTab('stock')", 'btn-secondary', 'margin-bottom:10px;')}
-    ${gb(4, '🛒 To Order From Suppliers', 'openShoppingListScreen()', 'btn-secondary', 'margin-bottom:10px;')}
-    ${gb(2, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
+    ${gb(3, '🛒 To Order From Suppliers', 'openShoppingListScreen()', 'btn-secondary', 'margin-bottom:10px;')}
+    ${gb(1, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
     <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageModal()">🗑 Report Wastage</button>

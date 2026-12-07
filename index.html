@@ -260,6 +260,7 @@ async function init(){
   DB.locations = existingLocs || defaultLocations();
   if(!existingLocs) saveShared('inv_locations', DB.locations);
   DB.items = await loadShared('inv_items', []);
+  { let ch=false; DB.items.forEach(i=>{ if(i.isOilTracked && i.name!=='COOKING OIL (FRYER)'){ i.name='COOKING OIL (FRYER)'; ch=true; } if(i.isOilReserve && i.name!=='COOKING OIL (RESERVE, TIN CAN)'){ i.name='COOKING OIL (RESERVE, TIN CAN)'; ch=true; } }); if(ch) saveShared('inv_items', DB.items); }
   DB.recipes = await loadShared('inv_recipes', []);
   DB.activity = await loadShared('inv_activity', []);
   DB.invites = await loadShared('inv_invites', []);
@@ -903,7 +904,7 @@ function defaultCatForModal(){
 function openItemModal(itemId){
   const item = itemId ? DB.items.find(i=>i.id===itemId) : null;
   if(item && (item.isOilTracked || item.isOilReserve)){
-    showToast('Cooking oil is managed from the Oil log on Home');
+    showToast('Cooking oil is managed from the Cooking Oil log');
     openOilLogScreen();
     return;
   }
@@ -922,8 +923,8 @@ function openItemEditModal(itemId){
   const subId = item ? item.subId : (loc && loc.subs[0] ? loc.subs[0].id : null);
   ui.modal = {
     type:'item-form', itemId,
-    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', deliveryUnit:item.deliveryUnit||'', deliveryFactor:item.deliveryFactor||'', linkFactor:item.linkFactor||'', linkUnit:item.linkUnit||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
-                : {name:'', brand:'', supplier:'', deliveryUnit:'', deliveryFactor:'', linkFactor:'', linkUnit:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
+    draft: item ? {name:item.name, brand:item.brand||'', supplier:item.supplier||'', deliveryUnit:item.deliveryUnit||'', deliveryFactor:item.deliveryFactor||'', linkFactor:item.linkFactor||'', linkUnit:item.linkUnit||'', costPack:item.costPack||'', costName:item.costName||'', costSize:item.costSize||'', supplierPhone:item.supplierPhone||'', supplierNote:item.supplierNote||'', unit:item.unit, qty:item.qty, low:item.low||0, urgent:item.urgent||0, photo:item.photo||null, usage:item.usage||'', pinned:item.pinned||false, freshProduce:item.freshProduce||false, trackOpened:item.trackOpened||false}
+                : {name:'', brand:'', supplier:'', deliveryUnit:'', deliveryFactor:'', linkFactor:'', linkUnit:'', costPack:'', costName:'', costSize:'', supplierPhone:'', supplierNote:'', unit:'pcs', qty:0, low:0, urgent:0, photo:null, usage:'', pinned:false, freshProduce:false, trackOpened:false},
     selectedCat: catId, selectedSub: subId
   };
   render();
@@ -1112,6 +1113,16 @@ function commitItemQty(itemId){
 }
 
 function dlvFields(d){ const f = parseFloat(d.deliveryFactor), u = String(d.deliveryUnit||'').trim().slice(0,20); return (u && f>0) ? {deliveryUnit:u, deliveryFactor:f} : {deliveryUnit:'', deliveryFactor:0}; }
+function itemUnitCost(i){
+  const src = i.isOilTracked ? (findOilReserveItem()||i) : i;
+  const c = parseFloat(src.costPack), n = parseFloat(src.costSize);
+  return (c>0 && n>0) ? c/n : 0;
+}
+function costFields(d){
+  const c = parseFloat(d.costPack), n = parseFloat(d.costSize);
+  return (c>0 && n>0) ? {costPack:c, costName:String(d.costName||'').trim().slice(0,20)||'pack', costSize:n} : {costPack:0, costName:'', costSize:0};
+}
+function pesoCents(n){ return '₱'+Number(n).toLocaleString('en-PH',{minimumFractionDigits:2, maximumFractionDigits:2}); }
 function linkFields(d){ const f = parseFloat(d.linkFactor), u = String(d.linkUnit||'').trim().slice(0,20); return (u && f>0 && !unitEq(u,d.unit)) ? {linkUnit:u, linkFactor:f} : {linkUnit:'', linkFactor:0}; }
 function syncItemDraftFromDOM(){
   if(!ui.modal || ui.modal.type!=='item-form') return;
@@ -1126,6 +1137,7 @@ function syncItemDraftFromDOM(){
   if(g('it-dunit')) d.deliveryUnit = g('it-dunit').value;
   if(g('it-dfactor')) d.deliveryFactor = g('it-dfactor').value;
   if(g('it-lfactor')) d.linkFactor = g('it-lfactor').value;
+  if(g('it-ccost')){ d.costPack = g('it-ccost').value; d.costName = g('it-cname').value; d.costSize = g('it-csize').value; }
   if(g('it-lunit')) d.linkUnit = g('it-lunit').value;
   if(g('it-qty')) d.qty = parseFloat(g('it-qty').value)||0;
   if(g('it-low')) d.low = parseFloat(g('it-low').value)||0;
@@ -1194,12 +1206,12 @@ function saveNewOrEditedItem(){
   const u = currentUser();
   if(ui.modal.itemId){
     const item = DB.items.find(i=>i.id===ui.modal.itemId);
-    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
+    Object.assign(item, {name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), ...(isOwner(u)?costFields(d):{}), qty:d.qty, photo:d.photo, usage:d.usage.trim(), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub});
     if(isMgr(u)){ item.low = d.low; item.urgent = d.urgent; item.pinned = d.pinned; item.freshProduce = d.freshProduce; item.trackOpened = d.trackOpened; }
     item.updatedBy = u.name; item.updatedAt = Date.now();
     logActivity(`edited item ${name}`);
   } else {
-    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
+    DB.items.push({id:uid('it'), locId:ui.modal.selectedCat, subId:ui.modal.selectedSub, name, brand:d.brand.trim(), supplier:canonicalSupplier(d.supplier), supplierPhone:d.supplierPhone.trim(), supplierNote:d.supplierNote.trim(), photo:d.photo, usage:d.usage.trim(), unit:d.unit.trim()||'pcs', ...dlvFields(d), ...(isMgr(u)?linkFields(d):{}), ...(isOwner(u)?costFields(d):{}), qty:d.qty, low:isMgr(u)?d.low:0, urgent:isMgr(u)?d.urgent:0, pinned:isMgr(u)?d.pinned:false, freshProduce:isMgr(u)?d.freshProduce:false, trackOpened:isMgr(u)?d.trackOpened:false});
     logActivity(`added new item ${name}`);
   }
   persist(['items']);
@@ -1294,7 +1306,9 @@ function saveWastage(){
   if(qty<=0){ showToast('Enter how many were wasted'); return; }
   const u = currentUser();
   const ts = when ? new Date(when).getTime() : Date.now();
-  DB.wastage.unshift({id:uid('wst'), itemId:item.id, itemName:item.name, qty, unit, ts, reason, reportedBy:u.name});
+  const uc = itemUnitCost(item);
+  const priced = uc>0 && unitEq(unit, item.unit);
+  DB.wastage.unshift({id:uid('wst'), itemId:item.id, itemName:item.name, qty, unit, ts, reason, reportedBy:u.name, ...(priced ? {unitCost:uc, cost:Math.round(qty*uc*100)/100} : {})});
   item.qty = Math.max(0, Math.round((item.qty - qty)*100)/100);
   persist(['wastage','items']);
   logActivity(`reported ${qty} ${unit} of ${item.name} wasted (${reason})`);
@@ -1337,7 +1351,7 @@ function saveOilStart(){
   if(!item){
     const kitchen = DB.locations.find(l=>l.name.toLowerCase()==='kitchen') || DB.locations[0];
     const sub = kitchen.subs[0];
-    item = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'Cooking oil (fryer)', brand:'', photo:null, unit:'g', qty:total, low:0, urgent:0, isOilTracked:true};
+    item = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'COOKING OIL (FRYER)', brand:'', photo:null, unit:'g', qty:total, low:0, urgent:0, isOilTracked:true};
     DB.items.push(item);
   } else {
     item.qty = total;
@@ -1401,7 +1415,7 @@ function saveOilDelivery(){
   if(!reserve){
     const kitchen = DB.locations.find(l=>l.name.toLowerCase()==='kitchen') || DB.locations[0];
     const sub = kitchen.subs[0];
-    reserve = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'Cooking oil (reserve, tin can)', brand:'', photo:null, unit:'g', qty:grams, low:0, urgent:0, isOilReserve:true};
+    reserve = {id:uid('it'), locId:kitchen.id, subId: sub?sub.id:null, name:'COOKING OIL (RESERVE, TIN CAN)', brand:'', photo:null, unit:'g', qty:grams, low:0, urgent:0, isOilReserve:true};
     DB.items.push(reserve);
   } else {
     reserve.qty = Math.round((reserve.qty + grams)*100)/100;
@@ -1436,8 +1450,9 @@ function downloadCSV(filename, headers, rows){
   }
 }
 function downloadWastageCSV(){
-  const rows = DB.wastage.map(w=>[new Date(w.ts).toLocaleString(), w.itemName, w.qty, w.unit, w.reason, w.reportedBy]);
-  downloadCSV('wastage-report.csv', ['Date & time','Item','Quantity','Unit','Reason','Reported by'], rows);
+  const own = isOwner(currentUser());
+  const rows = DB.wastage.map(w=>[new Date(w.ts).toLocaleString(), w.itemName, w.qty, w.unit, w.reason, w.reportedBy].concat(own ? [w.cost>0 ? w.cost : ''] : []));
+  downloadCSV('wastage-report.csv', ['Date & time','Item','Quantity','Unit','Reason','Reported by'].concat(own ? ['Value (pesos)'] : []), rows);
 }
 function downloadOilLogCSV(){
   const rows = DB.oilLog.map(l=>{
@@ -2189,9 +2204,9 @@ function importRecipeCSV(e){
   });
 }
 function downloadInventoryTemplate(){
-  downloadCSV('inventory-template.csv', ['Name','Category','Location','Brand','Unit','Starting Count','Low Stock Reminder','Urgent Stock Reminder','Supplier','Supplier Phone','Usage'], [
-    ['Ground beef','Kitchen','Freezer','','kg','6','4','2','Manila Meat Traders','0917 123 4567','Burgers, tacos'],
-    ['Oat milk','Cafe counter','Under counter','Brand X','L','5','2','1','','','Lattes, cappuccinos'],
+  downloadCSV('inventory-template.csv', ['Name','Category','Location','Brand','Unit','Starting Count','Low Stock Reminder','Urgent Stock Reminder','Supplier','Supplier Phone','Usage','Cost per package (pesos)','Package name','Package size (in unit)'], [
+    ['Ground beef','Kitchen','Freezer','','kg','6','4','2','Manila Meat Traders','0917 123 4567','Burgers, tacos','180','kg','1'],
+    ['Oat milk','Cafe counter','Under counter','Brand X','L','5','2','1','','','Lattes, cappuccinos','95','carton','1'],
   ]);
 }
 function downloadInventory(){
@@ -2200,9 +2215,11 @@ function downloadInventory(){
     const loc = DB.locations.find(l=>l.id===i.locId);
     const sub = loc ? (loc.subs||[]).find(x=>x.id===i.subId) : null;
     const opened = i.trackOpened ? openedLinesOf(i).filter(l=>(l.qty||0)||l.note).map(l=>`${l.qty||0}${l.note?' ('+l.note+')':''}${openedLineLoc(l)?' at '+openedLineLoc(l):''}`).join('; ') : '';
-    return [i.name, loc?loc.name:'', sub?sub.name:'', i.brand||'', i.unit||'', i.qty, i.low||0, i.urgent||0, i.supplier||'', i.supplierPhone||'', i.usage||'', statusLabel(itemStatus(i)), opened, i.updatedBy||'', i.updatedAt ? new Date(i.updatedAt).toLocaleString() : ''];
+    const uc = itemUnitCost(i);
+    const costSrc = i.isOilTracked ? (findOilReserveItem()||i) : i;
+    return [i.name, loc?loc.name:'', sub?sub.name:'', i.brand||'', i.unit||'', i.qty, i.low||0, i.urgent||0, i.supplier||'', i.supplierPhone||'', i.usage||'', statusLabel(itemStatus(i)), opened, i.updatedBy||'', i.updatedAt ? new Date(i.updatedAt).toLocaleString() : '', uc>0 ? costSrc.costPack : '', uc>0 ? costSrc.costName : '', uc>0 ? costSrc.costSize : '', uc>0 ? Math.round((i.qty||0)*uc*100)/100 : ''];
   });
-  downloadCSV('inventory-' + dateStr(new Date()) + '.csv', ['Name','Category','Location','Brand','Unit','Starting Count','Low Stock Reminder','Urgent Stock Reminder','Supplier','Supplier Phone','Usage','Status','Opened','Last updated by','Last updated'], rows);
+  downloadCSV('inventory-' + dateStr(new Date()) + '.csv', ['Name','Category','Location','Brand','Unit','Starting Count','Low Stock Reminder','Urgent Stock Reminder','Supplier','Supplier Phone','Usage','Status','Opened','Last updated by','Last updated','Cost per package (pesos)','Package name','Package size (in unit)','Stock value (pesos)'], rows);
 }
 function importInventoryCSV(e){
   readCsvForImport(e, 'items', (rows, rawHeader, header)=>{
@@ -2217,6 +2234,12 @@ function importInventoryCSV(e){
     const supIdx = csvCol(header, ['supplier','vendor']);
     const supPhoneIdx = csvCol(header, ['supplier phone','supplier number','supplier contact','vendor phone','vendor number']);
     const usageIdx = csvCol(header, ['usage','used for','notes','note','description']);
+    const canCost = isOwner(currentUser());
+    const costIdx = csvCol(header, ['cost per package pesos','cost per package','cost','price','cost pesos','package cost']);
+    const pkgNameIdx = csvCol(header, ['package name','package','sold as']);
+    const pkgSizeIdx = csvCol(header, ['package size in unit','package size','package qty','pack size']);
+    const costOf = r=>{ if(!canCost || costIdx===-1 || pkgSizeIdx===-1) return null; const c = csvNum(r[costIdx]), n = csvNum(r[pkgSizeIdx]); return (c>0 && n>0) ? {costPack:c, costName:((pkgNameIdx>-1 ? (r[pkgNameIdx]||'').trim() : '')||'pack').slice(0,20), costSize:n} : null; };
+    let priced = 0;
     if(nameIdx===-1){ missingColumnResult('item name', rawHeader, ['Name','Item','Item Name','Product']); return; }
     let added = 0, dupes = 0, noName = 0;
     const newCats = [];
@@ -2236,7 +2259,8 @@ function importInventoryCSV(e){
         if(!loc.subs.length){ sub = {id:uid('sub'), name:'General'}; loc.subs.push(sub); }
         else sub = loc.subs[0];
       }
-      if(DB.items.some(x=>x.locId===loc.id && x.subId===sub.id && x.name.trim().toLowerCase()===name.toLowerCase())){ dupes++; continue; }
+      const existingItem = DB.items.find(x=>x.locId===loc.id && x.subId===sub.id && x.name.trim().toLowerCase()===name.toLowerCase());
+      if(existingItem){ dupes++; const cf0 = costOf(r); if(cf0){ Object.assign(existingItem, cf0); priced++; } continue; }
       const brand = brandIdx>-1 ? (r[brandIdx]||'').trim() : '';
       const unit = (unitIdx>-1 ? (r[unitIdx]||'').trim() : '') || 'pcs';
       const qty = qtyIdx>-1 ? csvNum(r[qtyIdx]) : 0;
@@ -2245,18 +2269,20 @@ function importInventoryCSV(e){
       const supplier = supIdx>-1 ? canonicalSupplier(r[supIdx]) : '';
       const supplierPhone = supPhoneIdx>-1 ? (r[supPhoneIdx]||'').trim() : '';
       const usage = usageIdx>-1 ? (r[usageIdx]||'').trim() : '';
-      DB.items.push({id:uid('it'), locId:loc.id, subId:sub.id, name, brand, supplier, supplierPhone, supplierNote:'', photo:null, usage, unit, qty, low, urgent, pinned:false});
+      const cf = costOf(r); if(cf) priced++;
+      DB.items.push({id:uid('it'), locId:loc.id, subId:sub.id, name, brand, supplier, supplierPhone, supplierNote:'', photo:null, usage, unit, qty, low, urgent, pinned:false, ...(cf||{})});
       added++;
     }
-    if(added || newCats.length) persist(['items','locations']);
+    if(added || newCats.length || priced) persist(['items','locations']);
     logActivity(`imported ${added} item(s) from CSV`);
     const lines = [`Added ${added} item${added===1?'':'s'}.`];
     const uniqCats = [...new Set(newCats)];
     if(uniqCats.length) lines.push(`New categories created: ${uniqCats.join(', ')}.`);
     if(catIdx===-1) lines.push('Your file had no Category column, so items were put under "General". You can move them later.');
-    if(dupes) lines.push(`Skipped ${dupes} that already exist in the same place (same name).`);
+    if(priced) lines.push(`Saved costs for ${priced} item${priced===1?'':'s'}.`);
+    if(dupes) lines.push(`Skipped ${dupes} that already exist in the same place (same name)${priced?', but their costs were updated':''}.`);
     if(noName) lines.push(`Skipped ${noName} row${noName===1?'':'s'} with no name.`);
-    showImportResult(added ? 'Import finished' : 'Nothing was added', lines, added>0);
+    showImportResult((added||priced) ? 'Import finished' : 'Nothing was added', lines, (added||priced)>0);
   });
 }
 
@@ -3774,11 +3800,32 @@ function wastageRowsHtml(q){
     const lab = wasteDayLabel(w.ts);
     if(lab!==last){ out += `<p style="font-size:11px;font-weight:700;color:var(--text-muted);margin:12px 0 2px;">${escHtml(lab.toUpperCase())}</p>`; last = lab; }
     out += `<div class="activity-row">
-      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}</p>
+      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}${isOwner(u) ? (w.cost>0 ? ` <span style="float:right;font-weight:600;">${pesoCents(w.cost)}</span>` : ` <span style="float:right;font-size:11px;color:var(--text-muted);">no price</span>`) : ''}</p>
       <p class="activity-time">${escHtml(w.reason)} · reported by ${escHtml(w.reportedBy)} · ${new Date(w.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
     </div>`;
   });
   return out;
+}
+function wastageSummaryHtml(){
+  if(!isOwner(currentUser())) return '';
+  const now = new Date(), ds = dateStr(now);
+  const ym = ds.slice(0,7);
+  const sumWhere = f=>DB.wastage.filter(f).reduce((t,w)=>t+(w.cost||0),0);
+  const today = sumWhere(w=>dateStr(new Date(w.ts))===ds);
+  const week = sumWhere(w=>w.ts>=Date.now()-7*86400000);
+  const monthList = DB.wastage.filter(w=>dateStr(new Date(w.ts)).slice(0,7)===ym);
+  const month = monthList.reduce((t,w)=>t+(w.cost||0),0);
+  const by = {};
+  monthList.forEach(w=>{ if(w.cost>0) by[w.itemName] = (by[w.itemName]||0)+w.cost; });
+  const top = Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const unpriced = monthList.filter(w=>!(w.cost>0)).length;
+  const cell = (lab,v)=>`<div style="flex:1;"><p style="margin:0;font-size:11px;color:var(--text-muted);">${lab}</p><p style="margin:2px 0 0;font-size:17px;font-weight:700;">${pesoCents(v)}</p></div>`;
+  return `<div class="card" style="margin-bottom:12px;">
+    <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:var(--text-muted);">VALUE OF WASTAGE (only you see this)</p>
+    <div style="display:flex;gap:8px;">${cell('Today',today)}${cell('Last 7 days',week)}${cell('This month',month)}</div>
+    ${top.length ? `<p style="margin:12px 0 4px;font-size:11px;font-weight:600;color:var(--text-muted);">MOST EXPENSIVE THIS MONTH</p>${top.map(([n,v])=>`<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;"><span>${escHtml(n)}</span><strong>${pesoCents(v)}</strong></div>`).join('')}` : ''}
+    ${unpriced ? `<p style="margin:8px 0 0;font-size:11px;color:var(--text-muted);">${unpriced} entr${unpriced===1?'y':'ies'} this month ha${unpriced===1?'s':'ve'} no price set, so ${unpriced===1?'it is':'they are'} counted as ₱0.</p>` : ''}
+  </div>`;
 }
 function onWastageLogSearch(v){ const el = document.getElementById('wl-rows'); if(el) el.innerHTML = wastageRowsHtml(v); }
 function renderWastageLog(){
@@ -3791,6 +3838,7 @@ function renderWastageLog(){
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="downloadWastageCSV()">⬇ CSV</button>
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;color:var(--urgent);" onclick="clearOldWastage()">🗑 Clear 40+ days</button>
     </div>` : ''}
+    ${wastageSummaryHtml()}
     <div class="search-wrap" style="margin-bottom:8px;"><input placeholder="Search an item…" oninput="onWastageLogSearch(this.value)" /></div>
     <div class="card" id="wl-rows">${wastageRowsHtml('')}</div>
     <button class="btn" style="margin-top:12px;" onclick="openWastageModal()">Report wastage</button>
@@ -4134,6 +4182,7 @@ function renderModal(){
   if(ui.modal.type==='wastage') return renderWastageModal();
   if(ui.modal.type==='oil-start') return renderOilStartModal();
   if(ui.modal.type==='oil-usage') return renderOilUsageModal();
+  if(ui.modal.type==='oil-cost') return renderOilCostModal();
   if(ui.modal.type==='oil-delivery') return renderOilDeliveryModal();
   if(ui.modal.type==='shift-form') return renderShiftFormModal();
   if(ui.modal.type==='event-form') return renderEventFormModal();
@@ -4508,6 +4557,10 @@ function renderItemFormModal(){
         <div style="display:flex;gap:6px;align-items:center;font-size:13px;"><span>1 ${escHtml(d.unit||'')} =</span><input id="it-lfactor" type="number" min="0" step="any" value="${d.linkFactor||''}" placeholder="50" style="width:84px;" /><input id="it-lunit" value="${escHtml(lu)}" placeholder="pcs" maxlength="20" style="flex:1;min-width:0;" /></div>
         <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">Items with the same name are linked. Set this once so totals and alerts add up in one unit. Example: 1 pack = 50 pcs. Staff keep counting in their own unit.</p></div>`;
       })() : ''}
+      ${isOwner(u) ? `<div class="field"><label>Cost (only you can see this)</label>
+        <div style="display:flex;gap:6px;align-items:center;font-size:13px;flex-wrap:wrap;"><span>₱</span><input id="it-ccost" type="number" min="0" step="any" value="${d.costPack||''}" placeholder="2400" style="width:84px;" /><span>per</span><input id="it-cname" value="${escHtml(d.costName||'')}" placeholder="tin" maxlength="20" style="width:90px;" /></div>
+        <div style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:6px;"><span>1 ${escHtml(d.costName||'pack')} =</span><input id="it-csize" type="number" min="0" step="any" value="${d.costSize||''}" placeholder="16000" style="width:100px;" /><span>${escHtml(d.unit||'')}</span></div>
+        <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0;">Used to show the peso value of wastage. Staff never see it.</p></div>` : ''}
       ${isMgr(u) ? `
       <div style="display:flex;gap:8px;">
         <div class="field" style="flex:1;"><label>Low stock reminder</label><input id="it-low" type="number" step="0.1" value="${d.low}" /></div>
@@ -4606,6 +4659,7 @@ function renderOilLog(){
       <button class="btn btn-secondary" onclick="openOilStartModal()">${item ? 'Oil too dark — start new' : 'Set up oil tracking'}</button>
     </div>
     ${item ? `<div class="fab-row"><button class="btn" onclick="openOilUsageModal()">Log today's usage</button></div>` : ''}
+    ${isOwner(currentUser()) ? oilCostCardHtml() : ''}
     <div class="section-title">History</div>
     ${DB.oilLog.length ? `<div style="display:flex;gap:6px;margin-bottom:8px;">
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="downloadOilLogCSV()">⬇ CSV</button>
@@ -4615,6 +4669,49 @@ function renderOilLog(){
   </div>`;
 }
 
+function oilCostCardHtml(){
+  const r = findOilReserveItem();
+  const uc = r ? itemUnitCost(r) : 0;
+  return `<div class="card" style="margin:10px 0 4px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+    <div><p style="margin:0;font-size:12px;font-weight:600;">Oil cost (only you see this)</p>
+    <p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${uc>0 ? pesoCents(r.costPack)+' per '+escHtml(r.costName||'tin')+' · 1 '+escHtml(r.costName||'tin')+' = '+r.costSize+' g' : 'Not set. Needed to show the peso value of wasted oil.'}</p></div>
+    <button class="btn btn-secondary" style="width:auto;padding:8px 12px;font-size:12px;" onclick="openOilCostModal()">${uc>0?'Change':'Set cost'}</button>
+  </div>`;
+}
+function openOilCostModal(){
+  if(!isOwner(currentUser())) return;
+  if(!findOilReserveItem()){ showToast('Log an oil delivery first'); return; }
+  ui.modal = {type:'oil-cost'}; render();
+}
+function renderOilCostModal(){
+  const r = findOilReserveItem() || {};
+  return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal-sheet">
+      <p class="modal-title">Cooking oil cost</p>
+      <p class="mgr-note">Only you can see this. It is used to show the peso value of wasted or stolen oil.</p>
+      <div style="display:flex;gap:8px;">
+        <div class="field" style="flex:1;"><label>Cost (pesos)</label><input id="oc-cost" type="number" min="0" step="any" value="${r.costPack||''}" placeholder="2400" /></div>
+        <div class="field" style="flex:1;"><label>per</label><input id="oc-name" value="${escHtml(r.costName||'tin')}" maxlength="20" /></div>
+      </div>
+      <div class="field"><label>1 ${escHtml(r.costName||'tin')} = how many grams?</label><input id="oc-size" type="number" min="0" step="any" value="${r.costSize||16000}" /></div>
+      <div class="modal-row-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" onclick="saveOilCost()">Save</button>
+      </div>
+    </div>
+  </div>`;
+}
+function saveOilCost(){
+  if(!isOwner(currentUser())) return;
+  const r = findOilReserveItem(); if(!r) return;
+  const cf = costFields({costPack:document.getElementById('oc-cost').value, costName:document.getElementById('oc-name').value, costSize:document.getElementById('oc-size').value});
+  if(!(cf.costPack>0)){ showToast('Enter the cost and the size'); return; }
+  Object.assign(r, cf);
+  persist(['items']);
+  logActivity('set the cooking oil cost');
+  closeModal();
+  showToast('Oil cost saved');
+}
 function renderOilDeliveryModal(){
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">

@@ -200,17 +200,25 @@ const SUPABASE_ANON_KEY = 'sb_publishable_RqaFYvyhUSWU5q08n4ObWQ_EHsK-BEP';
 function withTimeout(promise, ms, fallback){
   return Promise.race([promise, new Promise(resolve=>setTimeout(()=>resolve(fallback), ms))]);
 }
+const FAILED_KEYS = new Set();
 async function loadShared(key, fallback){
-  try{
-    const res = await withTimeout(fetch(`${SUPABASE_URL}/rest/v1/app_kv?key=eq.${encodeURIComponent(key)}&select=value`, {
-      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-    }), 4000, null);
-    if(!res || !res.ok) return fallback;
-    const rows = await res.json();
-    return rows.length ? rows[0].value : fallback;
-  }catch(e){ return fallback; }
+  for(let attempt=0; attempt<3; attempt++){
+    try{
+      const res = await withTimeout(fetch(`${SUPABASE_URL}/rest/v1/app_kv?key=eq.${encodeURIComponent(key)}&select=value`, {
+        headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
+      }), 8000, null);
+      if(res && res.ok){
+        const rows = await res.json();
+        return rows.length ? rows[0].value : fallback;
+      }
+    }catch(e){}
+    await new Promise(r=>setTimeout(r, 700));
+  }
+  FAILED_KEYS.add(key);   // could not read it: never write over it with a default
+  return fallback;
 }
 function saveShared(key, val){
+  if(FAILED_KEYS.has(key)) return;
   try{
     withTimeout(fetch(`${SUPABASE_URL}/rest/v1/app_kv`, {
       method:'POST',
@@ -245,7 +253,8 @@ function isMgr(u){ return u && (u.role==='manager'||u.role==='owner'); }
 function isOwner(u){ return u && u.role==='owner'; }
 function initials(name){ const w = name.trim().split(/\s+/); return w.length===1 ? w[0].slice(0,3).toUpperCase() : w.map(x=>x[0]).slice(0,2).join('').toUpperCase(); }
 
-function defaultLocations(){
+function defaultLocations(){ return []; }
+function demoLocations(){
   return [
     {id:uid('loc'), name:'Storage room', subs:[{id:uid('sub'),name:'General shelving'}]},
     {id:uid('loc'), name:'Cafe counter', subs:[{id:uid('sub'),name:'Display case'},{id:uid('sub'),name:'Under counter'}]},
@@ -258,9 +267,10 @@ async function init(){
   DB.users = await loadShared('inv_users', []);
   const existingLocs = await loadShared('inv_locations', null);
   DB.locations = existingLocs || defaultLocations();
-  if(!existingLocs) saveShared('inv_locations', DB.locations);
+  if(!existingLocs && !FAILED_KEYS.has('inv_locations')) saveShared('inv_locations', DB.locations);
   DB.items = await loadShared('inv_items', []);
   { let ch=false; DB.items.forEach(i=>{ if(i.isOilTracked && i.name!=='COOKING OIL (FRYER)'){ i.name='COOKING OIL (FRYER)'; ch=true; } if(i.isOilReserve && i.name!=='COOKING OIL (RESERVE, TIN CAN)'){ i.name='COOKING OIL (RESERVE, TIN CAN)'; ch=true; } }); if(ch) saveShared('inv_items', DB.items); }
+  await protectLocations(existingLocs);
   DB.recipes = await loadShared('inv_recipes', []);
   DB.activity = await loadShared('inv_activity', []);
   DB.invites = await loadShared('inv_invites', []);
@@ -292,15 +302,48 @@ async function init(){
   trimOldChecklistRuns();
   trimOldDeliveries();
   trimOldPay();
+  if(FAILED_KEYS.size) showLoadWarning();
   session = await loadLocal('inv_session', {userId:null});
   ui.screen = (session.userId && currentUser()) ? 'main' : 'auth';
   render();
 }
 
+function looksDefaultLocations(locs){
+  if(!locs || !locs.length) return true;
+  const names = (locs||[]).map(l=>l.name).sort().join('|');
+  return names === ['Bar counter','Cafe counter','Kitchen','Storage room'].sort().join('|');
+}
+function orphanItemLocs(){
+  const ids = new Set(DB.locations.map(l=>l.id));
+  const m = new Map();
+  DB.items.forEach(i=>{ if(i.locId && !ids.has(i.locId)){ if(!m.has(i.locId)) m.set(i.locId, []); m.get(i.locId).push(i); } });
+  return m;
+}
+async function protectLocations(loaded){
+  if(FAILED_KEYS.has('inv_locations') || FAILED_KEYS.has('inv_items')) return;
+  const orphans = orphanItemLocs();
+  const bak = await loadShared('inv_locations_bak', null);
+  if(orphans.size && bak && Array.isArray(bak)){
+    const bakIds = new Set(bak.map(l=>l.id));
+    if(Array.from(orphans.keys()).every(id=>bakIds.has(id))){
+      DB.locations = bak; saveShared('inv_locations', DB.locations);
+      return;
+    }
+  }
+  // keep a safety copy of your categories whenever they look healthy
+  if(!orphans.size && loaded && !looksDefaultLocations(loaded)) saveShared('inv_locations_bak', loaded);
+}
+function showLoadWarning(){
+  if(document.getElementById('load-warn')) return;
+  const d = document.createElement('div'); d.id = 'load-warn';
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#B3261E;color:#fff;padding:8px 12px;font-size:12px;text-align:center;';
+  d.textContent = 'Could not reach the server. Nothing will be saved. Close the app and open it again before changing anything.';
+  document.body.appendChild(d);
+}
 function persist(keys){
   if(keys.includes('salesReports')) stampOwnerSalesEdit();
   if(keys.includes('users')) saveShared('inv_users', DB.users);
-  if(keys.includes('locations')) saveShared('inv_locations', DB.locations);
+  if(keys.includes('locations')){ saveShared('inv_locations', DB.locations); if(!looksDefaultLocations(DB.locations) && !orphanItemLocs().size) saveShared('inv_locations_bak', DB.locations); }
   if(keys.includes('items')) saveShared('inv_items', DB.items);
   if(keys.includes('recipes')) saveShared('inv_recipes', DB.recipes);
   if(keys.includes('activity')) saveShared('inv_activity', DB.activity);
@@ -512,6 +555,7 @@ function switchDemoUser(userId){
   render();
 }
 async function seedDemoData(){
+  if(!DB.locations.length) DB.locations = demoLocations();
   const ownerSalt = generateSalt();
   const staffSalt = generateSalt();
   const owner = {id:uid('u'), name:'Ana Reyes', email:'ana@demo.cafe', passwordHash: await hashPassword('demo1234', ownerSalt), salt: ownerSalt, role:'owner', phone:''};
@@ -3520,6 +3564,7 @@ function renderStock(){
     </div>
   </header>
   <div class="screen" style="padding-top:0;overflow:visible;">
+    ${orphanNoteHtml()}
     <button class="btn btn-secondary" style="margin-bottom:12px;" onclick="openOilLogScreen()">🛢 Cooking Oil Reporting</button>
     ${isMgr(u) ? `<div class="fab-row" style="margin-bottom:14px;gap:6px;"><button class="btn btn-secondary" style="width:auto;flex:1 1 auto;min-width:0;padding:9px 6px;font-size:12px;white-space:nowrap;" onclick="document.getElementById('hidden-inventory-csv-input').click()">Import CSV</button><button class="btn btn-secondary" style="width:auto;flex:1 1 auto;min-width:0;padding:9px 6px;font-size:12px;white-space:nowrap;" onclick="downloadInventoryTemplate()">Template</button>${isOwner(u) ? `<button class="btn btn-secondary" style="width:auto;flex:1 1 auto;min-width:0;padding:9px 6px;font-size:12px;white-space:nowrap;" onclick="downloadInventory()">Download inventory</button>` : ''}</div>` : ''}
     <div class="stock-sticky">
@@ -3531,6 +3576,31 @@ function renderStock(){
   </div>`;
 }
 
+function recoverLocations(){
+  if(!isOwner(currentUser())) return;
+  const orphans = orphanItemLocs();
+  let n = 0;
+  orphans.forEach((items, locId)=>{
+    n++;
+    const sample = items.slice(0,3).map(i=>i.name).join(', ');
+    const subIds = Array.from(new Set(items.map(i=>i.subId).filter(Boolean)));
+    DB.locations.push({id:locId, name:`Recovered ${n}: ${sample}…`, subs: subIds.map((sid,k)=>({id:sid, name:'Area '+(k+1)}))});
+  });
+  persist(['locations']);
+  logActivity('recovered missing categories');
+  showToast(`Recovered ${n} categor${n===1?'y':'ies'}. Rename them below.`);
+  render();
+}
+function orphanNoteHtml(){
+  const o = orphanItemLocs();
+  if(!o.size || !isMgr(currentUser())) return '';
+  const count = Array.from(o.values()).reduce((t,a)=>t+a.length,0);
+  return `<div class="card" style="background:var(--urgent-bg);border-color:var(--urgent);margin-bottom:12px;">
+    <p style="margin:0;font-size:13px;font-weight:700;color:var(--urgent);">⚠ ${count} items lost their category</p>
+    <p style="margin:4px 0 8px;font-size:12px;">${isOwner(currentUser()) ? 'Tap Recover to bring the categories back. They come back with temporary names that show a few items, so you can rename them.' : 'Ask the owner to open Manage locations and tap Recover.'}</p>
+    ${isOwner(currentUser()) ? `<button class="btn" onclick="${ui.screen==='manage-locations'?'recoverLocations()':'openManageLocationsScreen()'}">${ui.screen==='manage-locations'?'Recover categories':'Open Manage locations'}</button>` : ''}
+  </div>`;
+}
 function renderManageLocations(){
   const rows = DB.locations.map(loc=>{
     const subRows = loc.subs.map(s=>`
@@ -3554,7 +3624,7 @@ function renderManageLocations(){
   }).join('');
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Manage locations</p></div>${isOwner(currentUser()) ? `<button class="btn btn-secondary" style="width:auto;padding:7px 12px;font-size:12px;color:var(--urgent);" onclick="openDeleteAllInventory()">Delete all inventory</button>` : ''}</header>
-  <div class="screen" style="padding-top:0;">${rows}</div>`;
+  <div class="screen" style="padding-top:0;">${orphanNoteHtml()}${rows}</div>`;
 }
 
 function onRecipeSearch(el){

@@ -5447,8 +5447,9 @@ function renderSalesRequestsCard(){
 function isMorningCashEditable(date){
   const u = currentUser();
   if(isOwner(u)) return !!ui.morningCashEdit;
-  if(date!==dateStr(new Date()) && date!==currentSalesDate()) return false;
   const r = findSalesReport(date);
+  if(r && r.request && r.request.status==='approved') return true;
+  if(date!==dateStr(new Date()) && date!==currentSalesDate()) return false;
   if(r && (r.morningCashLocked || r.reportLocked)) return false;
   return true;
 }
@@ -6416,6 +6417,7 @@ function renderMorningCashCount(){
     ${submittedNote}
     ${submitBtn}
     ${lockedBanner}
+    ${(!editable && !ownerView) ? (()=>{ const q = salesRequestOf(date); return q && q.status==='pending' ? `<p style="font-size:12px;color:var(--text-muted);text-align:center;margin-top:12px;">⏳ Waiting for management to approve your edit request.</p>` : `<button class="btn btn-secondary" style="margin-top:12px;" onclick="ui.salesReportDate='${date}';openSalesRequestModal('edit')">🔒 Ask permission to edit</button>`; })() : ''}
   </div>`;
 }
 function toggleMorningCashEdit(){ flushMorningCashSave(); ui.morningCashEdit = !ui.morningCashEdit; render(); }

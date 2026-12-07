@@ -1275,30 +1275,48 @@ function wasteDupeHtml(itemId){
   return same.length ? `<div style="background:var(--urgent-bg);border:1px solid var(--urgent);border-radius:10px;padding:8px 10px;margin-bottom:10px;font-size:12px;"><strong>Already reported today:</strong>${same.map(w=>`<br>${w.qty} ${escHtml(w.unit)} · ${escHtml(w.reason)} · ${escHtml(w.reportedBy)} at ${new Date(w.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}`).join('')}<br>Only report again if it is more wastage.</div>` : '';
 }
 function onWastageItemChange(itemId){
+  let name, unit;
   const item = DB.items.find(i=>i.id===itemId);
-  if(!item) return;
-  ui.modal.itemId = itemId;
-  ui.modal.unit = item.unit;
-  const inp = document.getElementById('ta-waste'); if(inp) inp.value = item.name;
-  const un = document.getElementById('w-unit'); if(un) un.value = item.unit;
+  const pp = (!item && DB.prep) ? DB.prep.items.find(i=>i.id===itemId) : null;
+  if(item){ name = item.name; unit = item.unit; } else if(pp){ name = pp.name; unit = pp.unit||'g'; } else return;
+  ui.modal.itemId = itemId; ui.modal.custom = false;
+  ui.modal.unit = unit;
+  const inp = document.getElementById('ta-waste'); if(inp) inp.value = name;
+  const un = document.getElementById('w-unit'); if(un) un.value = unit;
   const q = document.getElementById('w-qty'); if(q) q.focus();
   const dup = document.getElementById('w-dupe');
   if(dup) dup.innerHTML = wasteDupeHtml(itemId);
 }
+function onWastageCustom(name){
+  ui.modal.itemId = null; ui.modal.custom = true; ui.modal.customName = name; ui.modal.unit = 'pcs';
+  const inp = document.getElementById('ta-waste'); if(inp) inp.value = name;
+  const un = document.getElementById('w-unit'); if(un) un.value = 'pcs';
+  const dup = document.getElementById('w-dupe'); if(dup) dup.innerHTML = '';
+  const q = document.getElementById('w-qty'); if(q) q.focus();
+}
+function onWastageTyping(){
+  if(!ui.modal || ui.modal.type!=='wastage') return;
+  ui.modal.itemId = null; ui.modal.custom = false;
+  const dup = document.getElementById('w-dupe'); if(dup) dup.innerHTML = '';
+}
+function openWastageLogFromModal(){ ui.modal = null; openWastageLogScreen(); }
 function onWastageReasonChange(value){
   const g = id=>document.getElementById(id);
   if(g('w-qty')) ui.modal.qty = g('w-qty').value;
   if(g('w-unit')) ui.modal.unit = g('w-unit').value;
   if(g('w-when')) ui.modal.when = g('w-when').value;
   ui.modal.reason = value;
+  { const t = document.getElementById('ta-waste'); if(t && ui.modal.custom) ui.modal.customName = t.value; }
   ui.modal.showOther = (value==='Other');
   render();
 }
 function saveWastage(){
   const item = DB.items.find(i=>i.id===ui.modal.itemId);
-  if(!item){ showToast('Tap the item from the list first'); return; }
+  const pp = (!item && DB.prep) ? DB.prep.items.find(i=>i.id===ui.modal.itemId) : null;
+  const typed = (document.getElementById('ta-waste')||{value:''}).value.trim();
+  if(!item && !pp && !(ui.modal.custom && typed)){ showToast(typed ? 'Tap the item in the list, or tap Use “'+typed+'”' : 'Type the item and tap it in the list'); return; }
   const qty = parseFloat(document.getElementById('w-qty').value)||0;
-  const unit = document.getElementById('w-unit').value.trim() || item.unit;
+  const unit = document.getElementById('w-unit').value.trim() || (item ? item.unit : (pp ? (pp.unit||'g') : 'pcs'));
   const when = document.getElementById('w-when').value;
   const reasonSelect = document.getElementById('w-reason').value;
   const otherText = document.getElementById('w-other') ? document.getElementById('w-other').value.trim() : '';
@@ -1306,14 +1324,15 @@ function saveWastage(){
   if(qty<=0){ showToast('Enter how many were wasted'); return; }
   const u = currentUser();
   const ts = when ? new Date(when).getTime() : Date.now();
-  const uc = itemUnitCost(item);
-  const priced = uc>0 && unitEq(unit, item.unit);
-  DB.wastage.unshift({id:uid('wst'), itemId:item.id, itemName:item.name, qty, unit, ts, reason, reportedBy:u.name, ...(priced ? {unitCost:uc, cost:Math.round(qty*uc*100)/100} : {})});
-  item.qty = Math.max(0, Math.round((item.qty - qty)*100)/100);
+  const uc = item ? itemUnitCost(item) : 0;
+  const priced = item && uc>0 && unitEq(unit, item.unit);
+  const nm = item ? item.name : (pp ? pp.name : typed);
+  DB.wastage.unshift({id:uid('wst'), itemId:item?item.id:(pp?pp.id:null), itemName:nm, qty, unit, ts, reason, reportedBy:u.name, src:item?'inv':(pp?'prep':'other'), ...(priced ? {unitCost:uc, cost:Math.round(qty*uc*100)/100} : {})});
+  if(item) item.qty = Math.max(0, Math.round((item.qty - qty)*100)/100);
   persist(['wastage','items']);
-  logActivity(`reported ${qty} ${unit} of ${item.name} wasted (${reason})`);
+  logActivity(`reported ${qty} ${unit} of ${nm} (${reason})`);
   closeModal();
-  showToast('Wastage reported');
+  showToast('Reported');
 }
 
 /* ---------- cooking oil tracking ---------- */
@@ -3344,8 +3363,7 @@ function renderHome(){
     ${gb(1, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
-    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageModal()">🗑 Report Wastage</button>
-    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageLogScreen()">📋 See Wastage Already Reported</button>
+    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageModal()">🗑 Report Wastage &amp; Breakage</button>
     ${gb(2, '📊 Report Daily Sales', 'openSalesReportScreen()', '', 'margin-bottom:16px;background:#2F8F4E;')}`;
 
   const eightySixed = DB.menu.filter(r=>r.outOfStock);
@@ -3381,7 +3399,7 @@ function renderHome(){
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openShoppingListScreen()">🛒 To Order From Suppliers</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openDeliveriesScreen()">🧾 Receiving Logs &amp; Expenses</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openChecklistHub()">✅ Daily &amp; Weekly Tasks</button>
-      <button class="btn btn-secondary" style="margin-bottom:16px;" onclick="openWastageLogScreen()">🗑 Wastage Report</button>
+      <button class="btn btn-secondary" style="margin-bottom:16px;" onclick="openWastageLogScreen()">🗑 Wastage &amp; Breakage Report</button>
       <div class="section-title">Team</div>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openTeamScheduleScreen()">📅 View Team Schedule</button>
       <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openAttendanceTodayScreen()">🕒 Today's Time In/Out</button>
@@ -3807,11 +3825,37 @@ function wastageRowsHtml(q){
     const lab = wasteDayLabel(w.ts);
     if(lab!==last){ out += `<p style="font-size:11px;font-weight:700;color:var(--text-muted);margin:12px 0 2px;">${escHtml(lab.toUpperCase())}</p>`; last = lab; }
     out += `<div class="activity-row">
-      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}${isOwner(u) ? (wasteValue(w)>0 ? ` <span style="float:right;font-weight:600;">${pesoCents(wasteValue(w))}</span>` : ` <span style="float:right;font-size:11px;color:var(--text-muted);">no price</span>`) : ''}</p>
+      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}${isOwner(u) ? (wasteValue(w)>0 ? ` <a href="#" onclick="openWasteValueModal('${w.id}');return false;" style="float:right;font-weight:600;color:inherit;text-decoration:none;">${pesoCents(wasteValue(w))}</a>` : ` <a href="#" onclick="openWasteValueModal('${w.id}');return false;" style="float:right;font-size:11px;color:var(--accent);">Add value</a>`) : ''}</p>
       <p class="activity-time">${escHtml(w.reason)} · reported by ${escHtml(w.reportedBy)} · ${new Date(w.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
     </div>`;
   });
   return out;
+}
+function openWasteValueModal(id){
+  if(!isOwner(currentUser())) return;
+  ui.modal = {type:'waste-value', id}; render();
+}
+function renderWasteValueModal(){
+  const w = DB.wastage.find(x=>x.id===ui.modal.id); if(!w) return '';
+  return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal-sheet">
+      <p class="modal-title">Value of this loss</p>
+      <p class="mgr-note">${escHtml(w.itemName)} — ${w.qty} ${escHtml(w.unit)}. Only you see this. Use it for things that have no price in the app, like equipment or glasses.</p>
+      <div class="field"><label>Total value (pesos)</label><input id="wv-val" type="number" min="0" step="any" inputmode="decimal" value="${wasteValue(w)||''}" placeholder="e.g. 850" /></div>
+      <div class="modal-row-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn" onclick="saveWasteValue()">Save</button>
+      </div>
+    </div>
+  </div>`;
+}
+function saveWasteValue(){
+  if(!isOwner(currentUser())) return;
+  const w = DB.wastage.find(x=>x.id===ui.modal.id); if(!w) return;
+  const v = Math.round((parseFloat(document.getElementById('wv-val').value)||0)*100)/100;
+  if(v>0) w.cost = v; else delete w.cost;
+  persist(['wastage']);
+  closeModal();
 }
 function wastageSummaryHtml(){
   if(!isOwner(currentUser())) return '';
@@ -3848,7 +3892,7 @@ function renderWastageLog(){
     ${wastageSummaryHtml()}
     <div class="search-wrap" style="margin-bottom:8px;"><input placeholder="Search an item…" oninput="onWastageLogSearch(this.value)" /></div>
     <div class="card" id="wl-rows">${wastageRowsHtml('')}</div>
-    <button class="btn" style="margin-top:12px;" onclick="openWastageModal()">Report wastage</button>
+    <button class="btn" style="margin-top:12px;" onclick="openWastageModal()">Report wastage or breakage</button>
   </div>`;
 }
 
@@ -4190,6 +4234,7 @@ function renderModal(){
   if(ui.modal.type==='oil-start') return renderOilStartModal();
   if(ui.modal.type==='oil-usage') return renderOilUsageModal();
   if(ui.modal.type==='oil-cost') return renderOilCostModal();
+  if(ui.modal.type==='waste-value') return renderWasteValueModal();
   if(ui.modal.type==='oil-delivery') return renderOilDeliveryModal();
   if(ui.modal.type==='shift-form') return renderShiftFormModal();
   if(ui.modal.type==='event-form') return renderEventFormModal();
@@ -4420,17 +4465,20 @@ function renderEventFormModal(){
 }
 
 function renderWastageModal(){
-  const reasons = ['Spoiled / expired','Dropped / damaged','Overproduced','Customer return','Other'];
+  const reasons = ['Spoiled / expired','Dropped / damaged','Broken / not working','Overproduced','Customer return','Stolen / missing','Other'];
   const wItems = DB.items.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name))).map(i=>{
     const loc = DB.locations.find(l=>l.id===i.locId); const sub = loc ? loc.subs.find(x=>x.id===i.subId) : null;
     return {v:i.id, l:i.name, s:[loc?loc.name:'', sub?sub.name:'', 'in '+i.unit].filter(Boolean).join(' · ')};
   });
-  const wSel = DB.items.find(i=>i.id===ui.modal.itemId);
+  const prepOpts = (DB.prep && DB.prep.items ? DB.prep.items : []).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name))).map(i=>({v:i.id, l:i.name, s:'In-house prep · in '+(i.unit||'g')}));
+  const allOpts = wItems.concat(prepOpts);
+  const wSel = DB.items.find(i=>i.id===ui.modal.itemId) || (DB.prep && DB.prep.items.find(i=>i.id===ui.modal.itemId));
   const reasonOptions = reasons.map(r=>`<option value="${r}" ${ui.modal.reason===r?'selected':''}>${r}</option>`).join('');
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
-      <p class="modal-title">Report wastage</p>
-      <div class="field"><label>What item?</label>${taHtml('waste', wItems, onWastageItemChange, 'Type the item name…').replace('id="ta-waste"', 'id="ta-waste" value="'+escHtml(wSel?wSel.name:'')+'"')}</div>
+      <p class="modal-title">Report wastage or breakage</p>
+      <button type="button" class="link-btn" style="display:block;margin:-4px 0 10px;font-size:12px;" onclick="openWastageLogFromModal()">📋 See what's already reported</button>
+      <div class="field"><label>What item?</label>${(()=>{ const h = taHtml('waste', allOpts, onWastageItemChange, 'Type the item name…'); taReg.waste.custom = onWastageCustom; taReg.waste.typing = onWastageTyping; return h.replace('id="ta-waste"', 'id="ta-waste" value="'+escHtml(wSel?wSel.name:(ui.modal.custom?(ui.modal.customName||''):''))+'"'); })()}</div>
       <div id="w-dupe">${wasteDupeHtml(ui.modal.itemId)}</div>
       <div style="display:flex;gap:8px;">
         <div class="field" style="flex:1;"><label>How many?</label><input id="w-qty" type="number" step="0.1" placeholder="0" value="${escHtml(ui.modal.qty||'')}" /></div>
@@ -7005,15 +7053,22 @@ function payLabel(d){
 const taReg = {};
 function taHtml(id, items, pick, placeholder){
   taReg[id] = {items, pick};
-  return `<div class="ta" style="position:relative;"><input id="ta-${id}" placeholder="${escHtml(placeholder)}" autocomplete="off" oninput="taFilter('${id}')" onfocus="taFilter('${id}')" style="width:100%;" /><div id="ta-list-${id}" class="ta-list" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin-top:4px;"></div></div>`;
+  return `<div class="ta" style="position:relative;"><input id="ta-${id}" placeholder="${escHtml(placeholder)}" autocomplete="off" oninput="taFilter('${id}',1)" onfocus="taFilter('${id}')" style="width:100%;" /><div id="ta-list-${id}" class="ta-list" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface);margin-top:4px;"></div></div>`;
 }
-function taFilter(id){
+function taFilter(id, typed){
   const reg = taReg[id], inp = document.getElementById('ta-'+id), list = document.getElementById('ta-list-'+id);
   if(!reg || !inp || !list) return;
   const q = inp.value.trim().toLowerCase();
   const hits = reg.items.map((x,i)=>({x,i})).filter(({x})=>!q || x.l.toLowerCase().includes(q) || (x.s||'').toLowerCase().includes(q)).slice(0,60);
-  list.innerHTML = hits.length ? hits.map(({x,i})=>`<div onclick="taPick('${id}',${i})" style="padding:10px 12px;border-top:1px solid var(--border);cursor:pointer;"><span style="font-size:14px;">${escHtml(x.l)}</span>${x.s?`<span style="display:block;font-size:11px;color:var(--text-muted);">${escHtml(x.s)}</span>`:''}</div>`).join('') : `<div style="padding:10px 12px;font-size:12px;color:var(--text-muted);">No match</div>`;
+  if(typed && reg.typing) reg.typing(inp.value);
+  list.innerHTML = (hits.length ? hits.map(({x,i})=>`<div onclick="taPick('${id}',${i})" style="padding:10px 12px;border-top:1px solid var(--border);cursor:pointer;"><span style="font-size:14px;">${escHtml(x.l)}</span>${x.s?`<span style="display:block;font-size:11px;color:var(--text-muted);">${escHtml(x.s)}</span>`:''}</div>`).join('') : (reg.custom ? '' : `<div style="padding:10px 12px;font-size:12px;color:var(--text-muted);">No match</div>`))
+    + (reg.custom && q ? `<div onclick="taCustom('${id}')" style="padding:10px 12px;border-top:1px solid var(--border);cursor:pointer;background:var(--accent-light);"><span style="font-size:14px;font-weight:600;">Use “${escHtml(inp.value.trim())}”</span><span style="display:block;font-size:11px;color:var(--text-muted);">Not in the app (equipment, glass, anything else)</span></div>` : '');
   list.style.display = 'block';
+}
+function taCustom(id){
+  const reg = taReg[id], inp = document.getElementById('ta-'+id); if(!reg || !reg.custom || !inp) return;
+  const list = document.getElementById('ta-list-'+id); if(list) list.style.display = 'none';
+  reg.custom(inp.value.trim());
 }
 function taPick(id, i){
   const reg = taReg[id]; if(!reg) return;

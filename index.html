@@ -3363,7 +3363,7 @@ function renderHome(){
     ${gb(1, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
-    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageModal()">🗑 Report Wastage &amp; Breakage</button>
+    <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageLogScreen()">🗑 Report Wastage &amp; Breakage</button>
     ${gb(2, '📊 Report Daily Sales', 'openSalesReportScreen()', '', 'margin-bottom:16px;background:#2F8F4E;')}`;
 
   const eightySixed = DB.menu.filter(r=>r.outOfStock);
@@ -3884,7 +3884,8 @@ function renderWastageLog(){
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Wastage log</p></div></header>
   <div class="screen" style="padding-top:0;">
-    ${!isMgr(u) ? `<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Check here before reporting so the same wastage is not reported twice. Showing the last 14 days.</p>` : ''}
+    <button class="btn" style="margin-bottom:10px;" onclick="openWastageModal()">+ Report wastage or breakage</button>
+    ${!isMgr(u) ? `<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Check the list first so the same wastage is not reported twice. Showing the last 14 days.</p>` : ''}
     ${(isMgr(u) && DB.wastage.length) ? `<div style="display:flex;gap:6px;margin-bottom:12px;">
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="downloadWastageCSV()">⬇ CSV</button>
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;color:var(--urgent);" onclick="clearOldWastage()">🗑 Clear 40+ days</button>
@@ -3892,7 +3893,6 @@ function renderWastageLog(){
     ${wastageSummaryHtml()}
     <div class="search-wrap" style="margin-bottom:8px;"><input placeholder="Search an item…" oninput="onWastageLogSearch(this.value)" /></div>
     <div class="card" id="wl-rows">${wastageRowsHtml('')}</div>
-    <button class="btn" style="margin-top:12px;" onclick="openWastageModal()">Report wastage or breakage</button>
   </div>`;
 }
 
@@ -4477,7 +4477,6 @@ function renderWastageModal(){
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title">Report wastage or breakage</p>
-      <button type="button" class="link-btn" style="display:block;margin:-4px 0 10px;font-size:12px;" onclick="openWastageLogFromModal()">📋 See what's already reported</button>
       <div class="field"><label>What item?</label>${(()=>{ const h = taHtml('waste', allOpts, onWastageItemChange, 'Type the item name…'); taReg.waste.custom = onWastageCustom; taReg.waste.typing = onWastageTyping; return h.replace('id="ta-waste"', 'id="ta-waste" value="'+escHtml(wSel?wSel.name:(ui.modal.custom?(ui.modal.customName||''):''))+'"'); })()}</div>
       <div id="w-dupe">${wasteDupeHtml(ui.modal.itemId)}</div>
       <div style="display:flex;gap:8px;">

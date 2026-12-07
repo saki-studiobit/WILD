@@ -1253,22 +1253,30 @@ function nowForDateTimeInput(){
 }
 function openWastageModal(){
   if(!DB.items.length){ showToast('Add stock items first'); return; }
-  const first = DB.items[0];
-  ui.modal = {type:'wastage', itemId:first.id, unit:first.unit};
+  ui.modal = {type:'wastage', itemId:null, unit:''};
   render();
 }
 function onWastageItemChange(itemId){
   const item = DB.items.find(i=>i.id===itemId);
+  if(!item) return;
   ui.modal.itemId = itemId;
   ui.modal.unit = item.unit;
-  render();
+  const inp = document.getElementById('ta-waste'); if(inp) inp.value = item.name;
+  const un = document.getElementById('w-unit'); if(un) un.value = item.unit;
+  const q = document.getElementById('w-qty'); if(q) q.focus();
 }
 function onWastageReasonChange(value){
+  const g = id=>document.getElementById(id);
+  if(g('w-qty')) ui.modal.qty = g('w-qty').value;
+  if(g('w-unit')) ui.modal.unit = g('w-unit').value;
+  if(g('w-when')) ui.modal.when = g('w-when').value;
+  ui.modal.reason = value;
   ui.modal.showOther = (value==='Other');
   render();
 }
 function saveWastage(){
   const item = DB.items.find(i=>i.id===ui.modal.itemId);
+  if(!item){ showToast('Tap the item from the list first'); return; }
   const qty = parseFloat(document.getElementById('w-qty').value)||0;
   const unit = document.getElementById('w-unit').value.trim() || item.unit;
   const when = document.getElementById('w-when').value;
@@ -4325,17 +4333,21 @@ function renderEventFormModal(){
 
 function renderWastageModal(){
   const reasons = ['Spoiled / expired','Dropped / damaged','Overproduced','Customer return','Other'];
-  const itemOptions = DB.items.map(i=>`<option value="${i.id}" ${i.id===ui.modal.itemId?'selected':''}>${i.name}</option>`).join('');
+  const wItems = DB.items.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name))).map(i=>{
+    const loc = DB.locations.find(l=>l.id===i.locId); const sub = loc ? loc.subs.find(x=>x.id===i.subId) : null;
+    return {v:i.id, l:i.name, s:[loc?loc.name:'', sub?sub.name:'', 'in '+i.unit].filter(Boolean).join(' · ')};
+  });
+  const wSel = DB.items.find(i=>i.id===ui.modal.itemId);
   const reasonOptions = reasons.map(r=>`<option value="${r}" ${ui.modal.reason===r?'selected':''}>${r}</option>`).join('');
   return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
     <div class="modal-sheet">
       <p class="modal-title">Report wastage</p>
-      <div class="field"><label>What item?</label><select id="w-item" onchange="onWastageItemChange(this.value)">${itemOptions}</select></div>
+      <div class="field"><label>What item?</label>${taHtml('waste', wItems, onWastageItemChange, 'Type the item name…').replace('id="ta-waste"', 'id="ta-waste" value="'+escHtml(wSel?wSel.name:'')+'"')}</div>
       <div style="display:flex;gap:8px;">
-        <div class="field" style="flex:1;"><label>How many?</label><input id="w-qty" type="number" step="0.1" placeholder="0" /></div>
-        <div class="field" style="flex:1;"><label>Unit</label><input id="w-unit" value="${ui.modal.unit||''}" placeholder="kg, pcs, L" /></div>
+        <div class="field" style="flex:1;"><label>How many?</label><input id="w-qty" type="number" step="0.1" placeholder="0" value="${escHtml(ui.modal.qty||'')}" /></div>
+        <div class="field" style="flex:1;"><label>Unit</label><input id="w-unit" value="${escHtml(ui.modal.unit||'')}" placeholder="kg, pcs, L" /></div>
       </div>
-      <div class="field"><label>Date &amp; time</label><input id="w-when" type="datetime-local" value="${nowForDateTimeInput()}" /></div>
+      <div class="field"><label>Date &amp; time</label><input id="w-when" type="datetime-local" value="${ui.modal.when||nowForDateTimeInput()}" /></div>
       <div class="field"><label>Reason</label><select id="w-reason" onchange="onWastageReasonChange(this.value)">${reasonOptions}</select></div>
       ${ui.modal.showOther ? `<div class="field"><label>Please specify</label><input id="w-other" placeholder="Describe the reason" /></div>` : ''}
       <div class="modal-row-actions">

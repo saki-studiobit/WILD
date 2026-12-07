@@ -340,7 +340,9 @@ function showLoadWarning(){
   d.textContent = 'Could not reach the server. Nothing will be saved. Close the app and open it again before changing anything.';
   document.body.appendChild(d);
 }
+let salesDirtyAt = 0;
 function persist(keys){
+  if(keys.includes('salesReports')) salesDirtyAt = Date.now();
   if(keys.includes('salesReports')) stampOwnerSalesEdit();
   if(keys.includes('users')) saveShared('inv_users', DB.users);
   if(keys.includes('locations')){ saveShared('inv_locations', DB.locations); if(!looksDefaultLocations(DB.locations) && !orphanItemLocs().size) saveShared('inv_locations_bak', DB.locations); }
@@ -5455,6 +5457,7 @@ function isMorningCashEditable(date){
 }
 
 function openSalesReportScreen(){
+  refreshSalesReports();
   ui.screen = 'sales-report';
   ui.salesOwnerEdit = false;
   ui.salesReportDate = currentSalesDate();
@@ -7669,6 +7672,33 @@ function downloadDeliveriesCSV(){
   downloadCSV(`deliveries-${from}_to_${to}.csv`, ['Date','Time','Supplier','Receipt no.','Item','Quantity','Unit','Stored in','Received by','Amount paid (per delivery)','Expense type','Paid from'], rows);
   closeModal();
 }
+
+/* Pull in sales reports saved by other devices (e.g. staff phone -> owner phone).
+   Only when this device has nothing unsaved and nobody is typing. */
+let salesRefreshBusy = false;
+async function refreshSalesReports(){
+  if(salesRefreshBusy || !session.userId || !Array.isArray(DB.salesReports) || FAILED_KEYS.has('inv_salesreports')) return;
+  if(Date.now()-salesDirtyAt < 10000) return;
+  if(salesDrawerSaveTimer || onlineSaveTimer || morningCashSaveTimer) return;
+  salesRefreshBusy = true;
+  try{
+    const res = await withTimeout(fetch(`${SUPABASE_URL}/rest/v1/app_kv?key=eq.inv_salesreports&select=value`, {
+      headers:{ apikey:SUPABASE_ANON_KEY, Authorization:`Bearer ${SUPABASE_ANON_KEY}` }
+    }), 8000, null);
+    if(!res || !res.ok) return;
+    const rows = await res.json();
+    if(!rows.length || !Array.isArray(rows[0].value)) return;
+    if(Date.now()-salesDirtyAt < 10000 || salesDrawerSaveTimer || onlineSaveTimer || morningCashSaveTimer) return;
+    const el = document.activeElement;
+    if(el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+    if(JSON.stringify(rows[0].value) === JSON.stringify(DB.salesReports)) return;
+    DB.salesReports = rows[0].value;
+    if(!ui.modal) render();
+  }catch(e){}
+  finally{ salesRefreshBusy = false; }
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshSalesReports(); });
+setInterval(()=>{ if(!document.hidden) refreshSalesReports(); }, 30000);
 
 init();
 

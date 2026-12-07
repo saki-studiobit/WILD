@@ -2922,6 +2922,7 @@ function render(){
   if(ui.screen==='attendance-today'){ body = renderAttendanceToday(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='alert-list'){ body = renderAlertList(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='shopping-list'){ body = renderShoppingList(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='fix-names'){ body = renderFixNames(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='manage-locations'){ body = renderManageLocations(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='attendance-policy'){ body = renderAttendancePolicy(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='schedule-import'){ body = renderScheduleImport(); app.innerHTML = body + renderModal(); return; }
@@ -3576,6 +3577,50 @@ function renderStock(){
   </div>`;
 }
 
+function recoveredLocs(){ return DB.locations.filter(l=>/^Recovered \d+:/.test(l.name)); }
+function openFixNamesScreen(){ ui.screen='fix-names'; render(); }
+function fixNamesSample(items){
+  const names = items.slice(0,8).map(i=>escHtml(i.name)).join(', ');
+  return names + (items.length>8 ? ` +${items.length-8} more` : '');
+}
+function renderFixNames(){
+  const locs = recoveredLocs();
+  const body = locs.map((l,i)=>{
+    const its = DB.items.filter(x=>x.locId===l.id);
+    const subs = l.subs.map((sb,j)=>{
+      const si = its.filter(x=>x.subId===sb.id);
+      return `<div style="margin:10px 0 0 10px;padding-left:10px;border-left:2px solid var(--border);">
+        <p style="margin:0 0 4px;font-size:11px;color:var(--text-muted);">${si.length} item${si.length===1?'':'s'}: ${fixNamesSample(si)}</p>
+        <input id="fn-sub-${i}-${j}" placeholder="Name this area (e.g. Freezer)" maxlength="40" style="width:100%;box-sizing:border-box;" />
+      </div>`;
+    }).join('');
+    const noSub = its.filter(x=>!x.subId || !l.subs.some(sb=>sb.id===x.subId));
+    return `<div class="card" style="margin-bottom:12px;">
+      <p style="margin:0 0 4px;font-size:11px;color:var(--text-muted);">${its.length} item${its.length===1?'':'s'}: ${fixNamesSample(its)}</p>
+      <input id="fn-loc-${i}" placeholder="Name this category (e.g. Kitchen)" maxlength="40" style="width:100%;box-sizing:border-box;font-weight:600;" />
+      ${subs}
+    </div>`;
+  }).join('');
+  return `<header class="topbar"><div class="back-row"><button class="back-btn" onclick="openManageLocationsScreen()">‹</button><p class="greet" style="font-size:16px;">Name your categories</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <p style="font-size:12px;color:var(--text-muted);margin:0 0 12px;">Each box shows the items inside it, so you can tell what to call it. Leave a box empty to keep its temporary name for now. Nothing moves, only names change.</p>
+    ${body || '<div class="empty-note">Nothing to rename.</div>'}
+    ${body ? '<button class="btn" onclick="saveFixNames()">Save names</button>' : ''}
+  </div>`;
+}
+function saveFixNames(){
+  if(!isOwner(currentUser())) return;
+  const locs = recoveredLocs();
+  let n = 0;
+  locs.forEach((l,i)=>{
+    const a = document.getElementById('fn-loc-'+i); const v = a ? a.value.trim() : '';
+    if(v){ l.name = v; n++; }
+    l.subs.forEach((sb,j)=>{ const b = document.getElementById(`fn-sub-${i}-${j}`); const w = b ? b.value.trim() : ''; if(w){ sb.name = w; n++; } });
+  });
+  persist(['locations']);
+  showToast(n ? 'Names saved' : 'Nothing to save');
+  openManageLocationsScreen();
+}
 function recoverLocations(){
   if(!isOwner(currentUser())) return;
   const orphans = orphanItemLocs();
@@ -3624,7 +3669,7 @@ function renderManageLocations(){
   }).join('');
   return `
   <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Manage locations</p></div>${isOwner(currentUser()) ? `<button class="btn btn-secondary" style="width:auto;padding:7px 12px;font-size:12px;color:var(--urgent);" onclick="openDeleteAllInventory()">Delete all inventory</button>` : ''}</header>
-  <div class="screen" style="padding-top:0;">${orphanNoteHtml()}${rows}</div>`;
+  <div class="screen" style="padding-top:0;">${orphanNoteHtml()}${(isOwner(currentUser()) && recoveredLocs().length) ? `<div class="card" style="background:var(--accent-light);margin-bottom:12px;"><p style="margin:0 0 6px;font-size:13px;font-weight:600;">Recovered categories need names</p><p style="margin:0 0 8px;font-size:12px;">Name them all on one screen. It shows the items in each, so you know what to call it.</p><button class="btn" onclick="openFixNamesScreen()">Name my categories</button></div>` : ''}${rows}</div>`;
 }
 
 function onRecipeSearch(el){
@@ -5402,7 +5447,7 @@ function renderSalesRequestsCard(){
 function isMorningCashEditable(date){
   const u = currentUser();
   if(isOwner(u)) return !!ui.morningCashEdit;
-  if(date!==dateStr(new Date())) return false;
+  if(date!==dateStr(new Date()) && date!==currentSalesDate()) return false;
   const r = findSalesReport(date);
   if(r && (r.morningCashLocked || r.reportLocked)) return false;
   return true;
@@ -6325,7 +6370,7 @@ function deleteOnlineSale(id){
 }
 
 function openMorningCashCountScreen(fromReport){
-  ui.salesReportDate = dateStr(new Date());
+  ui.salesReportDate = fromReport ? (ui.salesReportDate || currentSalesDate()) : dateStr(new Date());
   ui.morningCashFrom = fromReport ? 'sales-report' : 'main';
   ui.morningCashEdit = false;
   ui.screen = 'morning-cash-count';
@@ -6924,6 +6969,12 @@ function backupAllData(){
     deliveries: DB.deliveries,
     pay: DB.pay,
     menu: DB.menu,
+    prep: DB.prep,
+    freshProduceChecks: DB.freshProduceChecks,
+    priorityChecks: DB.priorityChecks,
+    shoppingMarks: DB.shoppingMarks,
+    securityLog: DB.securityLog,
+    activity: DB.activity,
     settings: DB.settings
   };
   downloadJSON(`backup-${dateStr(new Date())}.json`, payload);

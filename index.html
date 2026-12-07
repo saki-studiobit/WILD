@@ -5508,6 +5508,14 @@ function renderSalesReport(){
   const totalSales = cashSales + onlineSalesTotal(r);
 
   const rows = `
+    <div class="team-row" onclick="openMorningCashCountScreen(true)">
+      <div><p style="font-size:13px;font-weight:600;margin:0;">🌅 Opening Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Starting cash in drawer</p></div>
+      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(r.cashFunds)}</span><span style="color:var(--text-muted);">›</span></div>
+    </div>
+    <div class="team-row" onclick="openCashAddModal()">
+      <div><p style="font-size:13px;font-weight:600;margin:0;">➕ Added Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${cashAddsOf(r).length?cashAddsOf(r).length+' added during the day':'Cash added to the drawer during the day'}</p></div>
+      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashAddsTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
+    </div>
     <div class="team-row" onclick="openSalesExpensesScreen()">
       <div><p style="font-size:13px;font-weight:600;margin:0;">💸 Daily Expenses</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${r.expenses.length} item${r.expenses.length===1?'':'s'}</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(expensesTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
@@ -5523,14 +5531,6 @@ function renderSalesReport(){
     <div class="team-row">
       <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Closing cash drawer − opening cash funds${cashAddsTotal(r)?' − added funds':''} + daily expenses</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashSales)}</span></div>
-    </div>
-    <div class="team-row" onclick="openMorningCashCountScreen(true)">
-      <div><p style="font-size:13px;font-weight:600;margin:0;">🌅 Opening Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Starting cash in drawer</p></div>
-      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(r.cashFunds)}</span><span style="color:var(--text-muted);">›</span></div>
-    </div>
-    <div class="team-row" onclick="openCashAddModal()">
-      <div><p style="font-size:13px;font-weight:600;margin:0;">➕ Added Cash Funds</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${cashAddsOf(r).length?cashAddsOf(r).length+' added during the day':'Cash added to the drawer during the day'}</p></div>
-      <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashAddsTotal(r))}</span><span style="color:var(--text-muted);">›</span></div>
     </div>`;
 
   const submitReportBtn = (editable && !owner) ? `<button class="btn" style="margin-top:14px;background:#2F8F4E;" onclick="submitSalesReport()">✅ Submit Daily Sales Report</button>` : '';
@@ -5907,7 +5907,10 @@ function submitSalesReport(){
   flushSalesDrawerSave();
   const date = ui.salesReportDate;
   const r = ensureSalesReport(date);
-  openConfirmModal('Are you sure this is correct and true? Once submitted, you will need management\'s approval to edit it.', ()=>{
+  const warn = [];
+  if(!(cashDrawerTotal(r)>0)) warn.push('The Closing Total Cash Drawer is ₱0.');
+  if(!(r.cashFunds>0)) warn.push('The Opening Cash Funds is ₱0.');
+  openConfirmModal((warn.length ? 'CHECK FIRST: ' + warn.join(' ') + ' Is that right? ' : '') + 'Are you sure this is correct and true? Once submitted, you will need management\'s approval to edit it.', ()=>{
     const u = currentUser();
     r.reportLocked = true;
     r.morningCashLocked = true;

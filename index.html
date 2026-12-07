@@ -1451,7 +1451,7 @@ function downloadCSV(filename, headers, rows){
 }
 function downloadWastageCSV(){
   const own = isOwner(currentUser());
-  const rows = DB.wastage.map(w=>[new Date(w.ts).toLocaleString(), w.itemName, w.qty, w.unit, w.reason, w.reportedBy].concat(own ? [w.cost>0 ? w.cost : ''] : []));
+  const rows = DB.wastage.map(w=>[new Date(w.ts).toLocaleString(), w.itemName, w.qty, w.unit, w.reason, w.reportedBy].concat(own ? [wasteValue(w)>0 ? wasteValue(w) : ''] : []));
   downloadCSV('wastage-report.csv', ['Date & time','Item','Quantity','Unit','Reason','Reported by'].concat(own ? ['Value (pesos)'] : []), rows);
 }
 function downloadOilLogCSV(){
@@ -3783,6 +3783,13 @@ function renderActivityLog(){
   <div class="screen" style="padding-top:0;"><div class="card">${rows}</div></div>`;
 }
 
+function wasteValue(w){
+  if(w.cost>0) return w.cost;
+  const it = DB.items.find(i=>i.id===w.itemId);
+  if(!it) return 0;
+  const uc = itemUnitCost(it);
+  return (uc>0 && unitEq(w.unit, it.unit)) ? Math.round(w.qty*uc*100)/100 : 0;
+}
 function wasteDayLabel(ts){
   const d = dateStr(new Date(ts)), today = dateStr(new Date());
   if(d===today) return 'Today';
@@ -3800,7 +3807,7 @@ function wastageRowsHtml(q){
     const lab = wasteDayLabel(w.ts);
     if(lab!==last){ out += `<p style="font-size:11px;font-weight:700;color:var(--text-muted);margin:12px 0 2px;">${escHtml(lab.toUpperCase())}</p>`; last = lab; }
     out += `<div class="activity-row">
-      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}${isOwner(u) ? (w.cost>0 ? ` <span style="float:right;font-weight:600;">${pesoCents(w.cost)}</span>` : ` <span style="float:right;font-size:11px;color:var(--text-muted);">no price</span>`) : ''}</p>
+      <p class="activity-text"><strong>${escHtml(w.itemName)}</strong> — ${w.qty} ${escHtml(w.unit)}${isOwner(u) ? (wasteValue(w)>0 ? ` <span style="float:right;font-weight:600;">${pesoCents(wasteValue(w))}</span>` : ` <span style="float:right;font-size:11px;color:var(--text-muted);">no price</span>`) : ''}</p>
       <p class="activity-time">${escHtml(w.reason)} · reported by ${escHtml(w.reportedBy)} · ${new Date(w.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
     </div>`;
   });
@@ -3810,15 +3817,15 @@ function wastageSummaryHtml(){
   if(!isOwner(currentUser())) return '';
   const now = new Date(), ds = dateStr(now);
   const ym = ds.slice(0,7);
-  const sumWhere = f=>DB.wastage.filter(f).reduce((t,w)=>t+(w.cost||0),0);
+  const sumWhere = f=>DB.wastage.filter(f).reduce((t,w)=>t+wasteValue(w),0);
   const today = sumWhere(w=>dateStr(new Date(w.ts))===ds);
   const week = sumWhere(w=>w.ts>=Date.now()-7*86400000);
   const monthList = DB.wastage.filter(w=>dateStr(new Date(w.ts)).slice(0,7)===ym);
-  const month = monthList.reduce((t,w)=>t+(w.cost||0),0);
+  const month = monthList.reduce((t,w)=>t+wasteValue(w),0);
   const by = {};
-  monthList.forEach(w=>{ if(w.cost>0) by[w.itemName] = (by[w.itemName]||0)+w.cost; });
+  monthList.forEach(w=>{ const v = wasteValue(w); if(v>0) by[w.itemName] = (by[w.itemName]||0)+v; });
   const top = Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  const unpriced = monthList.filter(w=>!(w.cost>0)).length;
+  const unpriced = monthList.filter(w=>!(wasteValue(w)>0)).length;
   const cell = (lab,v)=>`<div style="flex:1;"><p style="margin:0;font-size:11px;color:var(--text-muted);">${lab}</p><p style="margin:2px 0 0;font-size:17px;font-weight:700;">${pesoCents(v)}</p></div>`;
   return `<div class="card" style="margin-bottom:12px;">
     <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:var(--text-muted);">VALUE OF WASTAGE (only you see this)</p>

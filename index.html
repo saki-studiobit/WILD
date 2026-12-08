@@ -6376,7 +6376,7 @@ function deleteOnlineSale(id){
 function openMorningCashCountScreen(fromReport){
   ui.salesReportDate = fromReport ? (ui.salesReportDate || currentSalesDate()) : dateStr(new Date());
   ui.morningCashFrom = fromReport ? 'sales-report' : 'main';
-  ui.morningCashEdit = false;
+  ui.morningCashEdit = !!(fromReport && ui.salesOwnerEdit && isOwner(currentUser()));
   ui.screen = 'morning-cash-count';
   render();
 }

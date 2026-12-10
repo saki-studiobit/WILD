@@ -5875,6 +5875,7 @@ function renderLoyCard(r, date){
     <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;padding-top:8px;"><span>Loyverse total (cash + online)</span><span>${peso(cash+loyTotalOnline)}</span></div>
     <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);padding-top:2px;"><span>Online: Loyverse ${peso(loyTotalOnline)} · staff ${peso(staffTotalOnline)}</span></div>
     ${token?`<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);padding-top:6px;"><span>Tokens (not counted)</span><span>${peso(token)}</span></div>`:''}
+    ${d.late?`<p style="margin:8px 0 0;font-size:11px;color:var(--text-muted);">⏱ ${d.late} receipt${d.late===1?'':'s'} (${peso(d.lateTotal||0)}) reached Loyverse late. Counted on the day sold.</p>`:''}
     ${nearHtml}
     <p style="margin:8px 0 0;font-size:10px;color:var(--text-muted);">Updated ${new Date(L.at).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
     ${btns}

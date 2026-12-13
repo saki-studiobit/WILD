@@ -1406,6 +1406,7 @@ function openOilDeliveryModal(){
 function saveOilStart(){
   const grams = parseFloat(document.getElementById('oil-grams').value)||0;
   const kept = Math.max(0, parseFloat((document.getElementById('oil-kept')||{}).value)||0);
+  const oldOut = Math.max(0, parseFloat((document.getElementById('oil-old')||{}).value)||0);
   const when = document.getElementById('oil-when').value;
   if(grams<=0 && kept<=0){ showToast('Enter how many grams'); return; }
   const ts = when ? new Date(when).getTime() : Date.now();
@@ -1422,7 +1423,7 @@ function saveOilStart(){
     item.qty = total;
   }
   deductFromReserve(grams);
-  DB.oilLog.unshift({id:uid('oil'), type:'received', ts, grams, kept, prevQty, reportedBy:u.name});
+  DB.oilLog.unshift({id:uid('oil'), type:'received', ts, grams, kept, oldOut, prevQty, reportedBy:u.name});
   persist(['items','oilLog']);
   logActivity(`started a new batch of cooking oil (${grams}g new${kept?` + ${kept}g kept`:''})`);
   closeModal();
@@ -4815,7 +4816,8 @@ function renderOilLog(){
     </div>
     ${lastReceived ? `<p style="font-size:12px;color:var(--text-muted);margin:-6px 0 12px;">Current fryer batch in use since ${new Date(lastReceived.ts).toLocaleDateString()}</p>` : ''}`;
   const rows = DB.oilLog.length ? DB.oilLog.map(l=>{
-    const text = l.type==='received' ? (l.kept ? `New oil started — ${l.grams}g new + ${l.kept}g kept = <strong>${Math.round((l.grams+l.kept)*100)/100}g</strong>` : `New oil started — ${l.grams}g`)
+    const oldTxt = l.oldOut ? `<br><span style="color:var(--text-muted);">Old oil taken out: ${l.oldOut}g (used oil)</span>` : '';
+    const text = l.type==='received' ? (l.kept ? `New oil started — ${l.grams}g new + ${l.kept}g kept = <strong>${Math.round((l.grams+l.kept)*100)/100}g</strong>` : `New oil started — ${l.grams}g`) + oldTxt
       : l.type==='delivery' ? `Oil delivery received — ${l.grams}g`
       : `Filtered ${l.filtered}g, topped up ${l.added}g — <strong>${l.usage}g used</strong>`;
     const del = isMgr(currentUser()) ? `<button class="link-btn" style="color:var(--urgent);font-size:11px;white-space:nowrap;" onclick="deleteOilEntry('${l.id}')">Delete</button>` : '';
@@ -4904,9 +4906,12 @@ function renderOilStartModal(){
     <div class="modal-sheet">
       <p class="modal-title">${hasExisting ? 'Start new oil batch' : 'Set up cooking oil tracking'}</p>
       ${hasExisting ? `<p class="mgr-note">This replaces the old oil. Use this when it's gotten too dark and you're pouring in a fresh batch.</p>` : ''}
-      <div class="field"><label>New oil poured in, from the new container (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 938" /></div>
+      ${hasExisting?`<div class="field"><label>Old dark oil taken out of the fryer (grams)</label><input id="oil-old" type="number" step="1" placeholder="Weigh it, e.g. 3200" /></div>
+      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">Only recorded, so you know how much went to used oil. It does not change the tin.</p>`:''}
+      <div class="field"><label>New oil poured in, from the tin (grams)</label><input id="oil-grams" type="number" step="1" placeholder="e.g. 938" /></div>
+      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">Taken out of your reserve tin${findOilReserveItem()?` (${findOilReserveItem().qty} g now)`:''}. Same tin as before? Just enter it here. A new tin arrived? Tap "Log oil delivery" first, then enter it here.</p>
       <div class="field"><label>Clean oil from the previous container (grams)</label><input id="oil-kept" type="number" step="1" placeholder="e.g. 870 (leave blank if none)" /></div>
-      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">The new oil is taken out of your reserve stock. The kept oil is not, because it is already outside the reserve. The total in the fryer is both added together.</p>
+      <p style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;">Clean oil left over that you also pour in. It is not taken from the tin because it is already outside it. The fryer total is new + clean.</p>
       <div class="field"><label>Date &amp; time</label><input id="oil-when" type="datetime-local" value="${nowForDateTimeInput()}" /></div>
       <div class="modal-row-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>

@@ -2950,6 +2950,8 @@ function render(){
   if(ui.screen==='checklist-edit'){ body = renderChecklistEdit(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='oil-log'){ body = renderOilLog(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='sales-report'){ body = renderSalesReport(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='handover'){ body = renderHandover(); app.innerHTML = body + renderModal(); return; }
+  if(ui.screen==='handovers'){ body = renderHandovers(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='sales-expenses'){ body = renderSalesExpenses(); app.innerHTML = body + renderModal(); return; }
   if(ui.screen==='sales-cashdrawer'){ body = renderSalesCashDrawer(); app.innerHTML = body; return; }
   if(ui.screen==='sales-online'){ body = renderSalesOnline(); app.innerHTML = body + renderModal(); return; }
@@ -3402,6 +3404,7 @@ function renderHome(){
   const todayReport = findSalesReport(dateStr(new Date()));
   const cashCountDone = todayReport && todayReport.cashFundsBy;
   const gb = (week, label, onclick, cls, style)=> featLocked(week,u) ? lockedBtn(label, week, style) : `<button class="btn ${cls===undefined?'btn-secondary':cls}" style="${style}" onclick="${onclick}">${label}</button>`;
+  const handoverCard = isOwner(u) ? '' : handoverPendingHtml(u);
   const actionButtons = isOwner(u) ? '' : `
     ${gb(2, `💰 Report Opening Cash Count${cashCountDone?` ✅ (${todayReport.cashFundsBy})`:''}`, 'openMorningCashCountScreen(false)', '', 'margin-bottom:10px;background:#2F8F4E;')}
     ${gb(3, '🥬 Fresh Produce Needs &amp; Quality Check', 'openFreshProduceScreen()', 'btn-secondary', 'margin-bottom:10px;')}
@@ -3410,6 +3413,7 @@ function renderHome(){
     ${gb(3, '🛒 To Order From Suppliers', 'openShoppingListScreen()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(1, '✅ Daily &amp; Weekly Tasks', 'openChecklistHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
+    ${gb(2, '🔁 Handover Cash Count', 'openHandoverScreen()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
     <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageLogScreen()">🗑 Report Wastage &amp; Breakage</button>
     ${gb(2, '📊 Report Daily Sales', 'openSalesReportScreen()', '', 'margin-bottom:16px;background:#2F8F4E;')}`;
@@ -3470,6 +3474,7 @@ function renderHome(){
     ${myScheduleBtn}
     ${boostCard}
     ${eventsCard}
+    ${handoverCard}
     ${actionButtons}
     ${renderNotesCard()}
     ${featLocked(4,u) ? '' : `${statRow}
@@ -5655,7 +5660,11 @@ function renderSalesReport(){
     <div class="team-row">
       <div><p style="font-size:13px;font-weight:600;margin:0;">🧾 Cash Sales</p><p style="font-size:11px;color:var(--text-muted);margin:0;">Closing cash drawer − opening cash funds${cashAddsTotal(r)?' − added funds':''} + daily expenses</p></div>
       <div style="display:flex;align-items:center;gap:6px;"><span style="font-size:13px;font-weight:600;">${peso(cashSales)}</span></div>
-    </div>`;
+    </div>${isOwner(u) ? `
+    <div class="team-row" onclick="openHandoversScreen()">
+      <div><p style="font-size:13px;font-weight:600;margin:0;">🔁 Handover Cash Counts</p><p style="font-size:11px;color:var(--text-muted);margin:0;">${handoversOf(r).length?handoversOf(r).length+' counted today':'No handover counts yet'}</p></div>
+      <div style="display:flex;align-items:center;gap:6px;"><span style="color:var(--text-muted);">›</span></div>
+    </div>` : ''}`;
 
   const submitReportBtn = (editable && !owner) ? `<button class="btn" style="margin-top:14px;background:#2F8F4E;" onclick="submitSalesReport()">✅ Submit Daily Sales Report</button>` : '';
   const lockedBanner = r.reportLocked ? `
@@ -6377,6 +6386,159 @@ function deleteOnlineSale(id){
   r.online = r.online.filter(e=>e.id!==id);
   persist(['salesReports']);
   render();
+}
+
+/* ---------- Handover cash count (record only; never changes sales totals) ---------- */
+function handoversOf(r){ return Array.isArray(r.handovers) ? r.handovers : []; }
+function handoverTotalOf(counts){ return CASH_DENOMS.reduce((sm,d)=>sm+d*((counts||{})[d]||0),0); }
+function openHandoverScreen(){ ui.handover = {counts:{}, toId:''}; ui.screen='handover'; render(); }
+function hoSet(d, el){
+  ui.handover.counts[d] = Math.max(0, parseInt(el.value)||0);
+  const sub = document.getElementById('ho-sub-'+d); if(sub) sub.textContent = peso(d*ui.handover.counts[d]);
+  const t = document.getElementById('ho-total'); if(t) t.textContent = peso(handoverTotalOf(ui.handover.counts));
+}
+function renderHandover(){
+  const u = currentUser();
+  const h = ui.handover || (ui.handover = {counts:{}, toId:''});
+  const others = DB.users.filter(x=>x.id!==u.id && x.role!=='owner');
+  const rows = CASH_DENOMS.map(d=>`<div class="team-row">
+      <p style="font-size:13px;font-weight:600;margin:0;width:64px;">₱${d}</p>
+      <input id="ho-${d}" type="number" inputmode="numeric" min="0" step="1" value="${h.counts[d]?h.counts[d]:''}" placeholder="0" style="width:70px;padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;" oninput="hoSet(${d}, this)" />
+      <span id="ho-sub-${d}" style="font-size:13px;font-weight:600;width:90px;text-align:right;">${peso(d*(h.counts[d]||0))}</span>
+    </div>`).join('');
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backToMain()">‹</button><p class="greet" style="font-size:16px;">Handover Cash Count</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    <div class="card" style="margin-bottom:12px;"><p style="margin:0;font-size:12px;color:var(--text-muted);">TOTAL COUNTED</p><p id="ho-total" style="margin:2px 0 0;font-size:20px;font-weight:700;">${peso(handoverTotalOf(h.counts))}</p></div>
+    <div class="card" style="padding:6px 16px;">${rows}</div>
+    <div class="field" style="margin-top:12px;"><label>Who is taking over?</label>
+      <select id="ho-to" style="${SEL_STYLE}"><option value="">Choose…</option>${others.map(x=>`<option value="${x.id}" ${h.toId===x.id?'selected':''}>${escHtml(x.name)}</option>`).join('')}<option value="none" ${h.toId==='none'?'selected':''}>No one (closing)</option></select></div>
+    <button class="btn" style="margin-top:6px;background:#2F8F4E;" onclick="submitHandover()">✅ Submit handover count</button>
+    <p style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:10px;">Count the drawer together if you can. The person taking over can confirm it later from their Home.</p>
+  </div>`;
+}
+function submitHandover(){
+  const u = currentUser(); const h = ui.handover; if(!h) return;
+  const to = (document.getElementById('ho-to')||{}).value || '';
+  const total = handoverTotalOf(h.counts);
+  if(!to){ showToast('Choose who is taking over'); return; }
+  if(total<=0){ showToast('Enter the cash you counted'); return; }
+  const toUser = DB.users.find(x=>x.id===to);
+  const date = currentSalesDate();
+  const r = ensureSalesReport(date);
+  if(!Array.isArray(r.handovers)) r.handovers = [];
+  const breakdown = {}; CASH_DENOMS.forEach(d=>{ breakdown[d] = h.counts[d]||0; });
+  r.handovers.push({id:uid('ho'), ts:Date.now(), total, breakdown, fromId:u.id, from:u.name, toId: toUser?toUser.id:'', to: toUser?toUser.name:'', confirm:null});
+  persist(['salesReports']);
+  logActivity(`submitted a handover cash count of ${peso(total)}${toUser?' to '+toUser.name:''}`);
+  ui.handover = null;
+  showToast('Handover count saved');
+  backToMain();
+}
+function handoverPendingFor(u){
+  const out = [];
+  const first = addDays(currentSalesDate(), -1);
+  DB.salesReports.forEach(r=>{ if(r.date>=first) handoversOf(r).forEach(h=>{ if(h.toId===u.id && !h.confirm) out.push({date:r.date, h}); }); });
+  return out.sort((a,b)=>a.h.ts-b.h.ts);
+}
+function handoverPendingHtml(u){
+  return handoverPendingFor(u).map(({date,h})=>`
+    <div class="card" style="border-color:#E0A526;background:#FFF8E6;margin-bottom:10px;">
+      <p style="margin:0 0 2px;font-size:12px;font-weight:700;color:#8a5d00;">🔁 HANDOVER FROM ${escHtml(h.from.split(' ')[0].toUpperCase())} · ${new Date(h.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
+      <p style="margin:0;font-size:12px;color:var(--text-muted);">${escHtml(h.from)} counted the drawer. Confirm when you have a minute.</p>
+      <div style="display:flex;gap:8px;margin-top:8px;"><button class="btn" style="padding:9px;flex:1;" onclick="hoConfirm('${date}','${h.id}','match')">Matches</button><button class="btn btn-secondary" style="padding:9px;flex:1;" onclick="hoDifferent('${date}','${h.id}')">Different</button></div>
+    </div>`).join('');
+}
+function hoFind(date, id){ const r = findSalesReport(date); return r ? handoversOf(r).find(x=>x.id===id) : null; }
+function hoConfirm(date, id, state, count){
+  const h = hoFind(date, id); const u = currentUser(); if(!h || !u) return;
+  h.confirm = {by:u.name, byId:u.id, ts:Date.now(), state, count: state==='diff' ? count : h.total};
+  persist(['salesReports']);
+  logActivity(`confirmed ${h.from}'s handover count${state==='diff'?' (counted '+peso(count)+')':''}`);
+  showToast('Thanks, saved');
+  render();
+}
+function hoDifferent(date, id){
+  openPromptModal('How much did you count? (₱)', '', (val)=>{
+    const n = parseFloat(String(val).replace(/[^0-9.]/g,''));
+    if(!(n>=0) || String(val).trim()===''){ showToast('Enter the amount'); return; }
+    hoConfirm(date, id, 'diff', Math.round(n*100)/100);
+  });
+}
+/* ---- owner view ---- */
+function openHandoversScreen(){ ui.screen='handovers'; render(); }
+function backFromHandovers(){ ui.screen='sales-report'; render(); }
+function hoExpected(r, h){
+  const L = ui.hoLoy && ui.hoLoy[h.id];
+  if(L==null) return null;
+  const adds = cashAddsOf(r).filter(a=>!a.ts || a.ts<=h.ts).reduce((sm,a)=>sm+(a.amount||0),0);
+  const exp = r.expenses.filter(e=>!e.noDrawer && (!e.ts || e.ts<=h.ts)).reduce((sm,e)=>sm+e.amount-(e.otherAmt||0),0);
+  return {value: Math.round(((r.cashFunds||0) + adds + L - exp)*100)/100, adds, exp, loy:L};
+}
+async function hoLoyCash(date, ts){
+  const key = loyKey();
+  const st = loySettings().dayStart;
+  const fromMs = new Date(`${date}T${st}:00+08:00`).getTime();
+  if(ts <= fromMs) return 0;
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/loyverse-sales`, {
+    method:'POST',
+    headers:{'Content-Type':'application/json', apikey:SUPABASE_ANON_KEY, Authorization:`Bearer ${SUPABASE_ANON_KEY}`},
+    body: JSON.stringify({from:new Date(fromMs).toISOString(), to:new Date(ts).toISOString(), appKey:key})
+  });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok || data.error) throw new Error(data.error || ('Error '+res.status));
+  let cash = 0;
+  Object.entries(data.byType||{}).forEach(([name,amt])=>{ if(loyTarget(name).toLowerCase()==='cash') cash += amt; });
+  return Math.round(cash*100)/100;
+}
+async function hoCheckLoyverse(){
+  if(!isOwner(currentUser())) return;
+  const date = ui.salesReportDate;
+  if(!loyKey()){ showToast('Add your app key in Loyverse settings first'); openLoySettings(); return; }
+  const r = findSalesReport(date); if(!r) return;
+  ui.hoLoyBusy = true; ui.hoLoyErr = ''; render();
+  try{
+    ui.hoLoy = ui.hoLoy || {};
+    for(const h of handoversOf(r)){ ui.hoLoy[h.id] = await hoLoyCash(date, h.ts); }
+  }catch(e){ ui.hoLoyErr = String(e.message||e); }
+  ui.hoLoyBusy = false; render();
+}
+function deleteHandover(id){
+  if(!isOwner(currentUser())) return;
+  const r = findSalesReport(ui.salesReportDate); if(!r) return;
+  if(!confirm('Delete this handover count?')) return;
+  r.handovers = handoversOf(r).filter(h=>h.id!==id);
+  persist(['salesReports']); render();
+}
+function renderHandovers(){
+  const date = ui.salesReportDate;
+  const r = findSalesReport(date);
+  const list = r ? handoversOf(r).slice().sort((a,b)=>a.ts-b.ts) : [];
+  const dl = new Date(date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'});
+  const pill = (diff)=> Math.abs(diff)<0.5 ? `<span class="badge" style="background:var(--ok-bg,#E3F1E7);color:var(--ok,#2F8F4E);">✓ tally</span>` : `<span class="badge" style="background:var(--urgent-bg);color:var(--urgent);">${diff<0?'short ':'over '}${peso(Math.abs(diff))}</span>`;
+  const rows = list.map(h=>{
+    const ex = hoExpected(r, h);
+    const diff = ex ? Math.round((h.total-ex.value)*100)/100 : null;
+    const bad = diff!=null && Math.abs(diff)>=0.5;
+    const c = h.confirm;
+    const conf = !c ? 'not confirmed yet' : c.state==='match' ? `✓ confirmed by ${escHtml(c.by)}` : `${escHtml(c.by)} counted ${peso(c.count)} <b style="color:var(--urgent);">(different)</b>`;
+    return `<div class="card" style="margin-bottom:10px;${bad?'border-color:var(--urgent);background:var(--urgent-bg);':''}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><b style="font-size:13px;">${new Date(h.ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})} · ${escHtml(h.from)} → ${escHtml(h.to||'closing')}</b>${diff!=null?pill(diff):''}</div>
+      <p style="margin:4px 0 0;font-size:12px;color:var(--text-muted);">Counted <b>${peso(h.total)}</b>${ex?` · should be <b>${peso(ex.value)}</b>`:''}<br>${conf}</p>
+      ${ex?`<p style="margin:6px 0 0;padding-top:6px;border-top:1px solid var(--border);font-size:11px;color:var(--text-muted);">Opening ${peso(r.cashFunds||0)} + added ${peso(ex.adds)} + Loyverse cash sales ${peso(ex.loy)} − cash expenses ${peso(ex.exp)}</p>`:''}
+      <div style="text-align:right;"><button class="link-btn" style="font-size:11px;color:var(--urgent);" onclick="deleteHandover('${h.id}')">Delete</button></div>
+    </div>`;
+  }).join('');
+  const hasCheck = list.some(h=>ui.hoLoy && ui.hoLoy[h.id]!=null);
+  return `
+  <header class="topbar"><div class="back-row"><button class="back-btn" onclick="backFromHandovers()">‹</button><p class="greet" style="font-size:16px;">Handover counts · ${dl}</p></div></header>
+  <div class="screen" style="padding-top:0;">
+    ${list.length ? `${rows}
+      <button class="btn" style="margin-top:4px;" onclick="hoCheckLoyverse()" ${ui.hoLoyBusy?'disabled':''}>${ui.hoLoyBusy?'Checking Loyverse…':(hasCheck?'↻ Check again with Loyverse':'Check with Loyverse')}</button>
+      ${ui.hoLoyErr?`<p style="font-size:12px;color:var(--urgent);margin-top:8px;">Could not check Loyverse: ${escHtml(ui.hoLoyErr)}</p>`:''}
+      <p style="font-size:11px;color:var(--text-muted);margin-top:10px;">“Should be” = opening cash + cash added + Loyverse cash sales up to that time − cash expenses up to that time. This is only a check. It never changes your sales totals.</p>`
+    : `<div class="empty-note">No handover counts for this day.</div>`}
+  </div>`;
 }
 
 function openMorningCashCountScreen(fromReport){

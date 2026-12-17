@@ -3415,7 +3415,7 @@ function renderHome(){
     ${gb(2, '🚚 Receiving Logs &amp; Expenses', 'openReceivingHub()', 'btn-secondary', 'margin-bottom:10px;')}
     ${isMgr(u) ? gb(2, '🧾 Deliveries', 'openDeliveriesScreen()', 'btn-secondary', 'margin-bottom:10px;') : ''}
     <button class="btn btn-secondary" style="margin-bottom:10px;" onclick="openWastageLogScreen()">🗑 Report Wastage &amp; Breakage</button>
-    ${gb(2, '🔁 Handover Cash Count', 'openHandoverScreen()', 'btn-secondary', 'margin-bottom:10px;')}
+    ${gb(2, '🔁 Handover Cash Count', 'openHandoverScreen()', 'btn', 'margin-bottom:10px;background:#C77D0A;color:#fff;border-color:#C77D0A;')}
     ${gb(2, '📊 Report Daily Sales', 'openSalesReportScreen()', '', 'margin-bottom:16px;background:#2F8F4E;')}`;
 
   const eightySixed = DB.menu.filter(r=>r.outOfStock);

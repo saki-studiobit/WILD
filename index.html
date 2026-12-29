@@ -5721,9 +5721,9 @@ function dayNoteBannerHtml(date){
 }
 function dayNoteCardHtml(date){
   const r = findSalesReport(date); const n = r && r.dayNote;
-  return `<div class="card" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-    <div><p style="font-size:13px;font-weight:600;margin:0;">📝 Day note</p><p style="font-size:11px;color:var(--text-muted);margin:2px 0 0;">${n?escHtml(dayNoteText(n)):'Normal day. Mark it if you closed or shortened hours.'}</p></div>
-    <button class="btn btn-secondary" style="width:auto;padding:8px 12px;font-size:12px;" onclick="openDayNoteModal()">${n?'Change':'Mark day…'}</button>
+  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 10px;font-size:11px;color:var(--text-muted);">
+    <span>📝 ${n?'Day note set':'Closed or short hours?'}</span>
+    <button class="link-btn" style="font-size:12px;font-weight:600;padding:2px 4px;text-decoration:none;" onclick="openDayNoteModal()">${n?'Change':'Mark day'}</button>
   </div>`;
 }
 function openDayNoteModal(){

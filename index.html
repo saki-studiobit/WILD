@@ -5578,6 +5578,7 @@ function weatherHomeHtml(){
   return `<div class="card" style="display:flex;gap:10px;padding:5px 12px;margin-bottom:8px;border-radius:10px;">${cell('TODAY', wxHome.days[0])}${wxHome.days[1]?cell('TMRW', wxHome.days[1]):''}</div>`;
 }
 /* ---- Owner: jump to a date + total sales for a date range ---- */
+function toggleSalesFinder(){ ui.srFinderOpen = !ui.srFinderOpen; render(); }
 function gotoSalesDate(v){
   if(!v) return;
   if(v > dateStr(new Date())){ showToast('That date is in the future'); return; }
@@ -5655,7 +5656,7 @@ function renderSalesReport(){
   const owner = isOwner(u);
   const req = existing && existing.request ? existing.request : null;
   const headerRight = owner
-    ? `<button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="toggleSalesOwnerEdit()">${ui.salesOwnerEdit?'Done':'Edit'}</button>`
+    ? `<span style="display:flex;gap:10px;align-items:center;"><button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="toggleSalesFinder()">${ui.srFinderOpen?'Close':'Find'}</button><button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="toggleSalesOwnerEdit()">${ui.salesOwnerEdit?'Done':'Edit'}</button></span>`
     : (existing && existing.reportLocked
         ? (req && req.status==='pending' ? `<span style="font-size:12px;color:var(--text-muted);">Waiting…</span>` : `<button class="link-btn" style="font-size:14px;font-weight:600;padding:10px 4px;text-decoration:none;" onclick="openSalesRequestModal('edit')">Edit</button>`)
         : '');
@@ -5672,7 +5673,7 @@ function renderSalesReport(){
   const ownerNote = owner ? `<p style="font-size:10px;color:var(--text-muted);margin:0 0 10px;">Only you (owner) can encode or edit any day. Changes are saved with your name.</p>` : '';
   const autoTrimOn = DB.settings.autoTrimSalesReports !== false;
   const ownerActions = isOwner(u) ? `${renderSalesRequestsCard()}
-    ${renderSalesFinder(date)}
+    ${ui.srFinderOpen ? renderSalesFinder(date) : ''}
     <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
       <button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;" onclick="openSalesDownloadModal()">⬇ Download report</button>
       ${existing ? `<button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;color:var(--urgent);" onclick="deleteSalesReport()">🗑 Delete report</button>` : ''}

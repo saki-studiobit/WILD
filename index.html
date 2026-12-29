@@ -5629,6 +5629,68 @@ function salesRangeSummary(from, to){
   const r2 = x=>Math.round(x*100)/100;
   return {days, cash, online, exp, total: cash+online, missing: missingDates.length, missingDates, short:r2(short), over:r2(over), shortDays, overDays, tallied};
 }
+
+function srPick(key){
+  if(ui.srSel === key && /^\d{4}-\d{2}-\d{2}$/.test(key)){ gotoSalesDate(key); return; }
+  ui.srSel = key; render();
+}
+function srToggleList(){ ui.srShowList = !ui.srShowList; render(); }
+function srChartHtml(sm, rg){
+  if(!sm.days.length) return '';
+  const byDate = {}; sm.days.forEach(d=>byDate[d.date]=d);
+  const all = []; for(let d=rg.from, n=0; d<=rg.to && n<800; d=addDays(d,1), n++) all.push(d);
+  const weekly = all.length > 62;
+  const slots = [];
+  if(!weekly){
+    all.forEach(d=>{ const x = byDate[d]; slots.push({key:d, label:d, total: x?x.total:null, diff: x?x.diff:null}); });
+  } else {
+    for(let i=0;i<all.length;i+=7){
+      const chunk = all.slice(i,i+7); let t=0, c=0, df=0, hasDiff=false;
+      chunk.forEach(d=>{ const x=byDate[d]; if(x){ t+=x.total; c++; if(x.diff!=null){ df+=x.diff; hasDiff=true; } } });
+      slots.push({key:chunk[0]+'..'+chunk[chunk.length-1], label:chunk[0], to:chunk[chunk.length-1], total: c?t:null, diff: hasDiff?Math.round(df*100)/100:null});
+    }
+  }
+  const vals = slots.filter(s=>s.total!=null).map(s=>s.total);
+  if(!vals.length) return '';
+  const max = Math.max(...vals), avg = vals.reduce((a,b)=>a+b,0)/vals.length;
+  const W=330, H=170, pl=8, pr=8, pt=18, pb=22;
+  const cw = (W-pl-pr)/slots.length, ch = H-pt-pb;
+  const sel = ui.srSel;
+  const step = Math.max(1, Math.ceil(slots.length/7));
+  let bars='', labels='';
+  slots.forEach((s,i)=>{
+    const x = pl+i*cw, bw = Math.max(2, cw-(slots.length>40?1:4));
+    if(s.total!=null){
+      const h = Math.max(2, ch*s.total/max), y = H-pb-h;
+      const fill = s.total===max ? 'var(--accent)' : 'var(--accent)';
+      const op = s.key===sel ? 1 : (s.total===max ? 1 : 0.62);
+      bars += `<rect x="${(x+(cw-bw)/2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}" opacity="${op}"/>`;
+      if(s.diff!=null && Math.abs(s.diff)>=0.5) bars += `<circle cx="${(x+cw/2).toFixed(1)}" cy="${(y-5).toFixed(1)}" r="2.6" fill="${s.diff<0?'#B3261E':'#2F8F4E'}"/>`;
+    }
+    bars += `<rect x="${x.toFixed(1)}" y="0" width="${cw.toFixed(1)}" height="${H-pb}" fill="transparent" onclick="srPick('${s.key}')" style="cursor:pointer;"/>`;
+    if(i%step===0){
+      const dt = new Date(s.label+'T00:00:00');
+      labels += `<text x="${(x+cw/2).toFixed(1)}" y="${H-8}" font-size="8" text-anchor="middle" fill="var(--text-muted)">${weekly ? dt.toLocaleDateString([], {month:'short', day:'numeric'}) : dt.getDate()}</text>`;
+    }
+  });
+  const ay = H-pb-ch*avg/max;
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+    <line x1="${pl}" x2="${W-pr}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" stroke="#C77D0A" stroke-dasharray="4 3"/>
+    ${bars}${labels}</svg>`;
+  const s = slots.find(x=>x.key===sel);
+  const fmt = d=>new Date(d+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'});
+  let tip;
+  if(s){
+    const name = weekly ? `${fmt(s.label)} – ${fmt(s.to)}` : fmt(s.key);
+    const dtxt = s.diff!=null && Math.abs(s.diff)>=0.5 ? ` · <span style="color:${s.diff<0?'#B3261E':'#2F8F4E'};font-weight:600;">${s.diff<0?'short ':'over '}${peso(Math.abs(s.diff))}</span>` : '';
+    tip = s.total==null ? `<b>${name}</b> · no report${weekly?'':' <span style="color:var(--text-muted);">(tap again to open)</span>'}`
+      : `<b>${name}</b> · ${peso(s.total)}${s.total===max?' <span style="color:var(--text-muted);">· highest</span>':''}${dtxt}${weekly?'':' <span style="color:var(--text-muted);">· tap again to open ›</span>'}`;
+  } else tip = `<span style="color:var(--text-muted);">Tap a bar to see the ${weekly?'week':'day'}.</span>`;
+  return `<div style="background:var(--surface);border-radius:12px;padding:8px 6px 4px;margin-top:10px;">${svg}</div>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12px;margin-top:6px;">${tip}</div>
+    <p style="margin:6px 0 0;font-size:10px;color:var(--text-muted);">Dashed line = average ${peso(avg)}${weekly?' per week':' per day'}. 🔴 short · 🟢 excess (after the Loyverse check).</p>`;
+}
+
 function renderSalesFinder(date){
   const rg = ui.srRange || {from:'', to:''};
   const today = dateStr(new Date());
@@ -5652,9 +5714,9 @@ function renderSalesFinder(date){
       ${sm.missing ? `<details style="margin-top:8px;"><summary style="font-size:12px;font-weight:600;cursor:pointer;">Days with no report (${sm.missing})</summary>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${sm.missingDates.map(d=>`<button class="btn btn-secondary" style="width:auto;padding:5px 9px;font-size:11px;" onclick="gotoSalesDate('${d}')">${new Date(d+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'})}</button>`).join('')}</div>
       </details>` : ''}
-      ${sm.days.length ? `<details style="margin-top:8px;"><summary style="font-size:12px;font-weight:600;cursor:pointer;">Day by day</summary>
-        ${sm.days.map(d=>`<div class="team-row" style="padding:7px 0;" onclick="gotoSalesDate('${d.date}')"><span style="font-size:12px;">${new Date(d.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'})}</span><span style="font-size:12px;font-weight:600;">${peso(d.total)}${d.diff!=null && Math.abs(d.diff)>=0.005 ? ` <span style="font-size:10px;color:${d.diff<0?'var(--urgent)':'#2F8F4E'};">(${d.diff<0?'short ':'over '}${peso(Math.abs(d.diff))})</span>`:''} ›</span></div>`).join('')}
-      </details>` : ''}
+      ${srChartHtml(sm, rg)}
+      ${sm.days.length ? `<button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:12px;margin-top:8px;" onclick="srToggleList()">${ui.srShowList?'Hide list':'Show list'}</button>` : ''}
+      ${ui.srShowList ? `<div style="margin-top:6px;">${sm.days.map(d=>`<div class="team-row" style="padding:7px 0;" onclick="gotoSalesDate('${d.date}')"><span style="font-size:12px;">${new Date(d.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'})}</span><span style="font-size:12px;font-weight:600;">${peso(d.total)}${d.diff!=null && Math.abs(d.diff)>=0.005 ? ` <span style="font-size:10px;color:${d.diff<0?'var(--urgent)':'#2F8F4E'};">(${d.diff<0?'short ':'over '}${peso(Math.abs(d.diff))})</span>`:''} ›</span></div>`).join('')}</div>` : ''}
     </div>`;
   }
   const inp = 'padding:8px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--surface);color:var(--text);width:100%;';

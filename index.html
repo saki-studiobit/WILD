@@ -5591,7 +5591,25 @@ function setSalesRange(which, v){
   if(ui.srRange.from && ui.srRange.to && ui.srRange.from > ui.srRange.to){
     const t = ui.srRange.from; ui.srRange.from = ui.srRange.to; ui.srRange.to = t;
   }
+  ui.srLastErr = '';
   render();
+  autoCheckRange();
+}
+function setSalesRangeBoth(from, to){
+  ui.srRange = {from, to}; ui.srLastErr = ''; render(); autoCheckRange();
+}
+function quickSalesRange(kind){
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth();
+  const first = new Date(y, kind==='last' ? m-1 : m, 1);
+  const last = kind==='last' ? new Date(y, m, 0) : now;
+  setSalesRangeBoth(dateStr(first), dateStr(last));
+}
+function autoCheckRange(){
+  const rg = ui.srRange;
+  if(!rg || !rg.from || !rg.to || ui.srBusy || !loyKey()) return;
+  const unchecked = DB.salesReports.some(r=>r.date>=rg.from && r.date<=rg.to && !r.loyCheck);
+  if(unchecked) loyCheckRangeDays();
 }
 function salesRangeSummary(from, to){
   const list = DB.salesReports.filter(r=>r.date>=from && r.date<=to).sort((a,b)=>a.date.localeCompare(b.date));
@@ -5645,6 +5663,7 @@ function renderSalesFinder(date){
     <p style="font-size:13px;font-weight:600;margin:0 0 6px;">🔎 Find a date</p>
     <input type="date" value="${date}" max="${today}" style="${inp}" onchange="gotoSalesDate(this.value)" />
     <p style="font-size:13px;font-weight:600;margin:12px 0 6px;">📅 Total sales for dates</p>
+    <div style="display:flex;gap:6px;margin-bottom:8px;"><button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:12px;" onclick="quickSalesRange('this')">This month</button><button class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:12px;" onclick="quickSalesRange('last')">Last month</button></div>
     <div style="display:flex;gap:8px;align-items:center;">
       <input type="date" value="${rg.from}" max="${today}" style="${inp}" onchange="setSalesRange('from', this.value)" />
       <span style="font-size:12px;color:var(--text-muted);">to</span>
@@ -6008,7 +6027,6 @@ function renderLoyCard(r, date){
     <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;padding-top:8px;"><span>Loyverse total (cash + online)</span><span>${peso(cash+loyTotalOnline)}</span></div>
     <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);padding-top:2px;"><span>Online: Loyverse ${peso(loyTotalOnline)} · staff ${peso(staffTotalOnline)}</span></div>
     ${token?`<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);padding-top:6px;"><span>Tokens (not counted)</span><span>${peso(token)}</span></div>`:''}
-    ${d.late?`<p style="margin:8px 0 0;font-size:11px;color:var(--text-muted);">⏱ ${d.late} receipt${d.late===1?'':'s'} (${peso(d.lateTotal||0)}) reached Loyverse late. Counted on the day sold.</p>`:''}
     ${nearHtml}
     <p style="margin:8px 0 0;font-size:10px;color:var(--text-muted);">Updated ${new Date(L.at).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</p>
     ${btns}

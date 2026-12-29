@@ -5595,15 +5595,21 @@ function setSalesRange(which, v){
 }
 function salesRangeSummary(from, to){
   const list = DB.salesReports.filter(r=>r.date>=from && r.date<=to).sort((a,b)=>a.date.localeCompare(b.date));
-  let cash=0, online=0, exp=0;
+  let cash=0, online=0, exp=0, short=0, over=0, shortDays=0, overDays=0, tallied=0;
   const days = list.map(r0=>{
     const r = ensureSalesReport(r0.date);
     const c = cashSalesOf(r), o = onlineSalesTotal(r);
     cash += c; online += o; exp += expensesTotal(r);
-    return {date:r.date, cash:c, online:o, total:c+o};
+    const lc = r.loyCheck;
+    const diff = lc ? Math.round(((c+o) - (lc.cash+lc.online))*100)/100 : null;
+    if(diff!=null){ tallied++; if(diff<-0.004){ short += -diff; shortDays++; } else if(diff>0.004){ over += diff; overDays++; } }
+    return {date:r.date, cash:c, online:o, total:c+o, diff};
   });
-  const span = Math.round((new Date(to+'T00:00:00') - new Date(from+'T00:00:00'))/86400000) + 1;
-  return {days, cash, online, exp, total: cash+online, span, missing: Math.max(0, span - days.length)};
+  const have = new Set(days.map(d=>d.date));
+  const missingDates = [];
+  for(let d=from, n=0; d<=to && n<400; d=addDays(d,1), n++){ if(!have.has(d)) missingDates.push(d); }
+  const r2 = x=>Math.round(x*100)/100;
+  return {days, cash, online, exp, total: cash+online, missing: missingDates.length, missingDates, short:r2(short), over:r2(over), shortDays, overDays, tallied};
 }
 function renderSalesFinder(date){
   const rg = ui.srRange || {from:'', to:''};
@@ -5617,9 +5623,19 @@ function renderSalesFinder(date){
       <p style="margin:0;font-size:11px;font-weight:700;color:var(--accent);">TOTAL SALES · ${fmt(rg.from)} – ${fmt(rg.to)}</p>
       <p style="margin:2px 0 0;font-size:22px;font-weight:700;">${peso(sm.total)}</p>
       <p style="margin:4px 0 0;font-size:12px;color:var(--text-muted);">Cash sales ${peso(sm.cash)} + Online ${peso(sm.online)}</p>
-      <p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${sm.days.length} day${sm.days.length===1?'':'s'} with a report${sm.missing?` · ${sm.missing} day${sm.missing===1?'':'s'} with none`:''} · Expenses ${peso(sm.exp)}</p>
+      <p style="margin:2px 0 0;font-size:11px;color:var(--text-muted);">${sm.days.length} day${sm.days.length===1?'':'s'} with a report${sm.missing?` · ${sm.missing} with none`:''} · Expenses ${peso(sm.exp)}</p>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <div style="flex:1;background:var(--urgent-bg);border-radius:10px;padding:8px 10px;"><p style="margin:0;font-size:10px;font-weight:700;color:var(--urgent);">TOTAL SHORT</p><p style="margin:2px 0 0;font-size:15px;font-weight:700;color:var(--urgent);">${peso(sm.short)}</p><p style="margin:0;font-size:10px;color:var(--text-muted);">${sm.shortDays} day${sm.shortDays===1?'':'s'}</p></div>
+        <div style="flex:1;background:#E3F1E7;border-radius:10px;padding:8px 10px;"><p style="margin:0;font-size:10px;font-weight:700;color:#2F8F4E;">TOTAL EXCESS</p><p style="margin:2px 0 0;font-size:15px;font-weight:700;color:#2F8F4E;">${peso(sm.over)}</p><p style="margin:0;font-size:10px;color:var(--text-muted);">${sm.overDays} day${sm.overDays===1?'':'s'}</p></div>
+      </div>
+      <p style="margin:6px 0 0;font-size:10px;color:var(--text-muted);">Short/excess is staff total (cash + online) minus Loyverse. Checked ${sm.tallied} of ${sm.days.length} days.</p>
+      ${sm.days.length && sm.tallied<sm.days.length ? `<button class="btn" style="margin-top:8px;padding:9px;font-size:12px;" onclick="loyCheckRangeDays()" ${ui.srBusy?'disabled':''}>${ui.srBusy?`Checking Loyverse… ${ui.srBusy.done}/${ui.srBusy.total}`:`↻ Check ${sm.days.length-sm.tallied} unchecked day${sm.days.length-sm.tallied===1?'':'s'} with Loyverse`}</button>`:''}
+      ${ui.srLastErr?`<p style="margin:6px 0 0;font-size:11px;color:var(--urgent);">Stopped: ${escHtml(ui.srLastErr)}</p>`:''}
+      ${sm.missing ? `<details style="margin-top:8px;"><summary style="font-size:12px;font-weight:600;cursor:pointer;">Days with no report (${sm.missing})</summary>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${sm.missingDates.map(d=>`<button class="btn btn-secondary" style="width:auto;padding:5px 9px;font-size:11px;" onclick="gotoSalesDate('${d}')">${new Date(d+'T00:00:00').toLocaleDateString([], {month:'short', day:'numeric'})}</button>`).join('')}</div>
+      </details>` : ''}
       ${sm.days.length ? `<details style="margin-top:8px;"><summary style="font-size:12px;font-weight:600;cursor:pointer;">Day by day</summary>
-        ${sm.days.map(d=>`<div class="team-row" style="padding:7px 0;" onclick="gotoSalesDate('${d.date}')"><span style="font-size:12px;">${new Date(d.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'})}</span><span style="font-size:12px;font-weight:600;">${peso(d.total)} ›</span></div>`).join('')}
+        ${sm.days.map(d=>`<div class="team-row" style="padding:7px 0;" onclick="gotoSalesDate('${d.date}')"><span style="font-size:12px;">${new Date(d.date+'T00:00:00').toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'})}</span><span style="font-size:12px;font-weight:600;">${peso(d.total)}${d.diff!=null && Math.abs(d.diff)>=0.005 ? ` <span style="font-size:10px;color:${d.diff<0?'var(--urgent)':'#2F8F4E'};">(${d.diff<0?'short ':'over '}${peso(Math.abs(d.diff))})</span>`:''} ›</span></div>`).join('')}
       </details>` : ''}
     </div>`;
   }
@@ -5900,10 +5916,49 @@ async function loyFetch(){
     const data = await res.json().catch(()=>({}));
     if(!res.ok || data.error) throw new Error(data.error || ('Error '+res.status));
     ui.loy = {date, data, window:w, at:Date.now()};
+    if(!w.custom) saveLoyCheck(date, data);
   }catch(e){
     ui.loy = {date, error: String(e.message||e)};
   }
   render();
+}
+function loyTotalsOf(data){
+  let cash=0, online=0;
+  Object.entries((data&&data.byType)||{}).forEach(([name,amt])=>{
+    const t = loyTarget(name).toLowerCase();
+    if(t==='cash') cash += amt; else if(t!=='token') online += amt;
+  });
+  return {cash: Math.round(cash*100)/100, online: Math.round(online*100)/100};
+}
+function saveLoyCheck(date, data){
+  const r = findSalesReport(date); if(!r) return;
+  r.loyCheck = Object.assign(loyTotalsOf(data), {at:Date.now()});
+  persist(['salesReports']);
+}
+async function loyCheckRangeDays(){
+  if(!isOwner(currentUser()) || ui.srBusy) return;
+  const rg = ui.srRange; if(!rg || !rg.from || !rg.to) return;
+  const key = loyKey();
+  if(!key){ showToast('Add your app key in Loyverse settings first'); openLoySettings(); return; }
+  const days = DB.salesReports.filter(r=>r.date>=rg.from && r.date<=rg.to).map(r=>r.date).sort();
+  if(!days.length){ showToast('No reports in these dates'); return; }
+  ui.srBusy = {done:0, total:days.length, err:''}; render();
+  const st = loySettings().dayStart;
+  for(const date of days){
+    try{
+      const from = new Date(`${date}T${st}:00+08:00`);
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/loyverse-sales`, {
+        method:'POST',
+        headers:{'Content-Type':'application/json', apikey:SUPABASE_ANON_KEY, Authorization:`Bearer ${SUPABASE_ANON_KEY}`},
+        body: JSON.stringify({from:from.toISOString(), to:new Date(from.getTime()+24*3600*1000).toISOString(), appKey:key})
+      });
+      const data = await res.json().catch(()=>({}));
+      if(!res.ok || data.error) throw new Error(data.error || ('Error '+res.status));
+      saveLoyCheck(date, data);
+    }catch(e){ ui.srBusy.err = `${date}: ${String(e.message||e)}`; break; }
+    ui.srBusy.done++; render();
+  }
+  const err = ui.srBusy.err; ui.srBusy = null; ui.srLastErr = err; render();
 }
 function loyUseBusinessDay(){ ui.loyRange = null; ui.loy = null; render(); }
 function renderLoyCard(r, date){
